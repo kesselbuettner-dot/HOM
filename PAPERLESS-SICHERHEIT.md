@@ -70,7 +70,9 @@ Zusätzlich muss das technische Paperless-Konto das Dokument über die **Paperle
 
 Das ausgewählte Dokument wird nur über seine ID verknüpft. Bestehende lokale PDF-Anhänge bleiben unabhängig davon erhalten. Über **Verknüpfung entfernen** wird nur der HOM-Verweis gelöscht, nicht das Original im Archiv.
 
-## Grenzen der aktuellen Version
+Der optionale [HOM-Dokumentenworkflow](DOKUMENTENWORKFLOW.md) verwendet dieselbe Paperless-Berechtigungsprüfung und ein eigenes Posteingangs-Tag. Die folgenden Grenzen gelten für die Belegauswahl in Rechnungen und Tarifen.
+
+## Grenzen der Belegauswahl
 
 - Keine Anmeldung mit dem persönlichen Paperless-Admin-Token.
 - Keine Papermerge-Verbindung, keine automatische Synchronisation, kein automatischer Upload.

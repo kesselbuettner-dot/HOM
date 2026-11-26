@@ -1,0 +1,36 @@
+# Dokumente und Aufgaben in HOM
+
+Paperless-ngx archiviert und OCR-verarbeitet die Scans. HOM prüft freigegebene Post nach dem Import und nach Änderungen. Garlic LLM liefert Vorschläge direkt über die OpenAI-kompatible API der PS4. Aufgaben, Fristen, Zahlungsbestätigungen und Änderungen stehen in HOM unter **Dokumente & Aufgaben** für Administratoren bereit.
+
+## Auf dem NAS einrichten
+
+1. Bestehendes HOM-Datenvolume sichern. Die zur Installation passende aktualisierte Compose-Datei mit den bestehenden Werten, Netzwerken und Volumes verwenden. Die App braucht vom Container aus Zugriff auf die vorhandenen Paperless- und Garlic-Adressen. Die Compose-Dateien öffnen dafür keine zusätzlichen Ports.
+2. Paperless wie in [Paperless-Sicherheit](PAPERLESS-SICHERHEIT.md) einrichten und in HOM den Privatzugriffstest mit einem tatsächlich existierenden vertraulichen Dokument durchführen.
+3. Ein eigenes Tag für den Dokumentenposteingang anlegen, etwa `HOM-Post`. Ein Paperless-Eingangsworkflow kann geeignete Scans mit dem Posteingangs-Tag und `HOM-Freigabe` versehen sowie dem technischen Dienstkonto Dokument-Leserechte geben. Personenbezogene Post, die HOM nicht verarbeiten soll, aus diesem Workflow ausnehmen. Die bereits freigegebenen Hauskosten-Kategorien steuern weiterhin die Belegauswahl in Rechnungen und Tarifen.
+4. Die folgenden ergänzenden Werte in der lokalen Projekt-`.env` setzen und den HOM-Container aktualisieren. Den exakten Modelleintrag könnt Ihr über Garlics `/v1/models` prüfen. Für Original-Links bei Bedarf zusätzlich `HOM_PAPERLESS_BROWSER_URL` auf die im Browser erreichbare Paperless-Adresse setzen.
+
+| Variable | Wert |
+| --- | --- |
+| `HOM_POST_ENABLED` | `1` schaltet den Posteingang ein |
+| `HOM_POST_TAG_ID` | Numerische ID von `HOM-Post`, verschieden vom Freigabe-Tag |
+| `HOM_GARLIC_URL` | LAN-Adresse und tatsächlicher Port der PS4, optional mit `/v1` |
+| `HOM_GARLIC_API_KEY` | Lokaler Garlic-API-Schlüssel |
+| `HOM_GARLIC_MODEL` | Standard `Qwen3.5-9B`, bei Bedarf exakte API-Modell-ID eintragen |
+| `HOM_POST_INTERVAL_SECONDS` | Standard 60 Sekunden |
+| `HOM_GARLIC_TIMEOUT_MS` | Standard 90.000 Millisekunden |
+
+Paperless-Token und Garlic-Schlüssel bleiben serverseitig in der lokalen Konfiguration. Verwendet HTTPS mit vertrauenswürdigem Zertifikat, falls der jeweilige Dienst es anbietet. Für Garlic über HTTP die PS4 auf einem geschützten LAN halten und den Zugriff auf den benötigten NAS-Dienst beschränken. `HOM_GARLIC_URL` akzeptiert private IPv4-Adressen, Loopback und interne einteilige Hostnamen.
+
+## Prüfen und bearbeiten
+
+- **Jetzt abgleichen** startet einen Hintergrundlauf. Alle Dokumente mit beiden Tags, die das Dienstkonto lesen darf, werden erfasst. Mit einem einzelnen Testscan lässt sich der Ablauf vor der Freigabe des gesamten Posteingangs prüfen.
+- **Prüfanweisungen** verwaltet die deutschen Systemanweisungen je Dokumentenart. Die Prüfung bereits bearbeiteter Dokumente lässt sich unter **Erneut prüfen** gezielt wiederholen.
+- Die Analyse prüft unter anderem Datumsformat und OCR-Belegstellen, Betrag, Währung und Empfänger. Relative Fristen, uneindeutige Beträge, ungültiges KI-JSON und sehr lange OCR-Texte erfordern je nach Fehler eine Wiederholung oder manuelle Prüfung. Die eingebaute OCR-Textgrenze beträgt 16.000 Zeichen.
+- In der Dokumentansicht lassen sich Aufgaben und Zahlungsdaten bearbeiten, Prüfungen bestätigen und bereits ausgeführte Zahlungen erfassen. Eine bestätigte Zahlung schließt die Zahlungsaufgabe. Andere Schritte bleiben offen, bis sie separat erledigt sind.
+- Der Archivstatus bezieht sich auf das vorhandene Paperless-Dokument. Die Metadatenprüfung erwartet Titel, Datum, Korrespondent und Dokumententyp. Der Archivstatus gilt als vollständig, sobald Paperless dazu eine gespeicherte Datei meldet. Paperless bleibt über das Dienstkonto schreibgeschützt. HOM speichert keine PDF-Dateien, vollständigen OCR-Texte oder OCR-Belegzitate für diesen Workflow.
+
+## Sicherung und Testbetrieb
+
+Der Dokumentenworkflow speichert Verknüpfungen, Analyseergebnisse, Aufgaben, Status und Historie im regulären HOM-SQLite-Volume. Für eine vollständige Sicherung das HOM-Datenvolume bei angehaltener App sichern. Der bestehende JSON-Export dient weiterhin der Hauskosten-Datensicherung. Paperless separat sichern.
+
+Für die Inbetriebnahme anhand eines Testscans Import, KI-Ergebnis, Original-Link, Aufgabenstatus und einen erneuten Abgleich prüfen. Bei Testrechnungen die Zahlungsbestätigung ausschließlich nach Prüfung der Daten als manuellen Schritt testen. Die automatisierten Tests laufen mit simulierten HTTP-Antworten von Paperless und Garlic und einer isolierten SQLite-Datenbank.

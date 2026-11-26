@@ -3,7 +3,8 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#102b33"><title>Hauskosten-Manager</title>
-  <link rel="stylesheet" href="/styles.css"><script src="/app.js" defer></script>
+  <link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/post.css">
+  <script src="/app.js" defer></script><script src="/post-ui.js" defer></script>
 </head>
 <body>
 <div class="layout">
@@ -15,6 +16,7 @@
       <button data-nav="households"><span>♙</span> Haushalte</button>
       <button data-nav="meters"><span>◉</span> Zähler & Stände</button>
       <button data-nav="tariffs"><span>≋</span> Tarife</button>
+      <button data-nav="post" id="navPost" hidden><span>✉</span> Dokumente & Aufgaben</button>
       <button data-nav="invoices"><span>▤</span> Rechnungen</button>
       <button data-nav="payments"><span>◎</span> Abschläge</button>
       <div class="side-label side-group">AUSWERTUNG</div>

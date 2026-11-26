@@ -16,8 +16,18 @@ function ids(value){
 function createClient(config=process.env,send=globalThis.fetch){
   const raw=String(config.HOM_PAPERLESS_URL||'').trim();
   const token=String(config.HOM_PAPERLESS_TOKEN||'').trim();
+  const browserRaw=String(config.HOM_PAPERLESS_BROWSER_URL||'').trim();
+  let browserBase;
+  if(browserRaw) {
+    try {
+      const candidate=new URL(browserRaw);
+      if(['http:','https:'].includes(candidate.protocol)&&!candidate.username&&!candidate.password&&!candidate.hash&&!candidate.search&&
+         (candidate.protocol==='https:'||PRIVATE_HOST.test(candidate.hostname)))browserBase=candidate.origin;
+    } catch { /* Use the verified API address for the original link. */ }
+  }
   const release=ids(config.HOM_PAPERLESS_RELEASE_TAG_ID);
   const categories=ids(config.HOM_PAPERLESS_CATEGORY_TAG_IDS);
+  const workflowTag=ids(config.HOM_POST_TAG_ID);
   let base,configError='';
   if(raw){
     try{base=new URL(raw);}catch{configError='Ungültige Paperless-Serveradresse.';}
@@ -132,6 +142,41 @@ function createClient(config=process.env,send=globalThis.fetch){
       throw error('Berechtigungsprüfung fehlgeschlagen.',502);
     }finally{await resp.body?.cancel().catch(()=>{});}
   }
-  return {status,fingerprint,search,document,preview,privateProbe};
+  function workflowScope(){
+    if(!ready||workflowTag.length!==1||workflowTag[0]===release[0])return null;
+    return crypto.createHash('sha256').update(JSON.stringify([base.origin,release[0],workflowTag[0]])).digest('hex');
+  }
+  function workflowAllowed(doc){
+    const tags=Array.isArray(doc?.tags)?doc.tags.map(Number):[];
+    return Boolean(workflowScope()&&tags.includes(release[0])&&tags.includes(workflowTag[0])&&
+      Number.isSafeInteger(Number(doc?.id))&&Number(doc.id)>0);
+  }
+  async function workflowPage(page){
+    if(!workflowScope())throw error('Paperless-Posteingang noch nicht eingerichtet.',503);
+    const answer=await json('/api/documents/',{
+      page,page_size:25,ordering:'id',tags__id__all:[release[0],workflowTag[0]].join(','),
+      fields:'id,title,modified,tags,created,correspondent,document_type,original_file_name,archived_file_name'
+    });
+    if(!Array.isArray(answer.results)||!(answer.next===null||typeof answer.next==='string'))
+      throw error('Unerwartete Dokumentenliste des Posteingangs.',502);
+    return {next:Boolean(answer.next),documents:answer.results.filter(workflowAllowed).map(doc=>({
+      ...publicDocument(doc),...workflowMetadata(doc),modified:String(doc.modified||'')
+    }))};
+  }
+  function workflowMetadata(doc){
+    return {correspondent:doc.correspondent??null,document_type:doc.document_type??null,
+      has_file:Boolean(doc.original_file_name||doc.archived_file_name)};
+  }
+  async function workflowDocument(id){
+    const documentId=positiveId(id);
+    const doc=await json('/api/documents/'+documentId+'/');
+    if(Number(doc.id)!==documentId||!workflowAllowed(doc))throw error('Dokument nicht für den HOM-Posteingang freigegeben.',403);
+    return {
+      ...publicDocument(doc),modified:String(doc.modified||''),content:typeof doc.content==='string'?doc.content:'',
+      ...workflowMetadata(doc),
+      url:new URL('/documents/'+documentId+'/details',browserBase||base).href
+    };
+  }
+  return {status,fingerprint,search,document,preview,privateProbe,workflowScope,workflowPage,workflowDocument};
 }
-module.exports={createClient,positiveId};
+module.exports={createClient,positiveId,PRIVATE_HOST};

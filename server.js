@@ -11,6 +11,7 @@ const {createXlsx}=require('./src/xlsx');
 const {linesToPdf}=require('./src/pdf');
 const auth=require('./src/auth');
 const paperless=require('./src/paperless').createClient();
+const {createWorkflow}=require('./src/post');
 const HOST=process.env.HOST||'127.0.0.1', PORT=Number(process.env.PORT||4317);
 const allowedOrigins=new Set([`http://127.0.0.1:${PORT}`,`http://localhost:${PORT}`,...(process.env.HOM_ALLOWED_ORIGINS||'').split(',').map(x=>x.trim()).filter(Boolean)]);
 const ROOT=path.join(__dirname,'public');
@@ -139,6 +140,7 @@ function parseBody(req,limit=8*1024*1024){return new Promise((resolve,reject)=>{
   const chunks=[];let total=0;req.on('data',chunk=>{total+=chunk.length;if(total>limit){reject(Object.assign(new Error('Datei oder Anfrage zu groß (8 MB).'),{status:413}));req.destroy();}else chunks.push(chunk);});
   req.on('end',()=>{try{resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')||'{}'));}catch(e){reject(Object.assign(new Error('Ungültige JSON-Eingabe.'),{status:400}));}});req.on('error',reject);
 });}
+const post=createWorkflow({db,atomic,paperless,approved:paperlessApproved});
 function paperlessApproved(){
   const fingerprint=paperless.fingerprint();
   return Boolean(fingerprint&&db.prepare("SELECT value FROM settings WHERE key='paperless_approval_fingerprint'").get()?.value===fingerprint);
@@ -237,6 +239,28 @@ async function handle(req,res){
    }
    if(p.startsWith('/api/')){
      const user=auth.currentUser(db,req);
+     if (p==='/api/post'||p.startsWith('/api/post/')) {
+       if (user?.role!=='admin') fail('Nur Administratoren dürfen den Dokumentenposteingang öffnen.',403);
+       if (req.method==='GET'&&p==='/api/post')
+         return send(res,200,post.overview(u.searchParams.get('filter')||'open',Number(u.searchParams.get('page')||1)));
+       if (p==='/api/post/prompts') {
+         if (req.method==='GET') return send(res,200,post.prompts());
+         if (req.method==='PATCH') return send(res,200,post.savePrompts(await parseBody(req)));
+       }
+       if (req.method==='POST'&&p==='/api/post/sync') {
+         const state=post.status();
+         if (!state.enabled||!state.configured||!state.approved||!state.garlic_ready)
+           fail('Prüft die Einstellungen für Paperless und Garlic.',503);
+         post.sync();
+         return send(res,202,{ok:true});
+       }
+       const documentMatch=p.match(/^\/api\/post\/documents\/(\d+)$/);
+       if (documentMatch) {
+         if (req.method==='GET') return send(res,200,await post.detail(documentMatch[1]));
+         if (req.method==='PATCH') return send(res,200,await post.change(documentMatch[1],await parseBody(req),user.username));
+       }
+       fail('Posteingang-Endpunkt nicht gefunden.',404);
+     }
      if(req.method==='GET'&&p==='/api/paperless/status')
        return send(res,200,{...paperless.status(),verified:paperlessApproved()});
      if(req.method==='GET'&&p==='/api/paperless/documents'){
@@ -502,4 +526,8 @@ async function handle(req,res){
 }
 const server=http.createServer(handle);
 if(require.main===module)server.listen(PORT,HOST,()=>console.log(`\nHauskosten-Manager gestartet: http://${HOST}:${PORT}\nDaten: ${dataPath}\nMit Strg+C beenden.\n`));
+if(require.main===module){
+  server.once('listening',post.start);
+  server.once('close',post.stop);
+}
 module.exports={server,handle,demo,validate};

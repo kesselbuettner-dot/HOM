@@ -7,7 +7,7 @@ const dateDE=s=>s?new Date(`${s}T12:00:00`).toLocaleDateString('de-DE'):'–';
 const moneyInput=n=>((n||0)/100).toFixed(2);
 const kinds={strom:'Strom',gas:'Gas',wasser:'Wasser',abwasser:'Abwasser',heizung:'Heizung',warmwasser:'Warmwasser',muell:'Müll',versicherung:'Versicherung',grundsteuer:'Grundsteuer',internet:'Internet & Telefon',sonstiges:'Sonstige Kosten'};
 const methods={meter:'Nach Unterzählern',area:'Wohnfläche',persons:'Personen',equal:'Gleichmäßig',custom:'Individuelle Gewichte'};
-const labels={dashboard:'Übersicht',households:'Haushalte',meters:'Zähler & Stände',tariffs:'Tarife',invoices:'Rechnungen',payments:'Abschläge',report:'Jahresabrechnung',forecast:'Kostenprognose',backup:'Datensicherung',users:'Benutzerverwaltung',settings:'Hauseinstellungen',profile:'Mein Konto'};
+const labels={dashboard:'Übersicht',households:'Haushalte',meters:'Zähler & Stände',tariffs:'Tarife',invoices:'Rechnungen',payments:'Abschläge',report:'Jahresabrechnung',forecast:'Kostenprognose',backup:'Datensicherung',users:'Benutzerverwaltung',settings:'Hauseinstellungen',profile:'Mein Konto',post:'Dokumente & Aufgaben'};
 const KindsOptions=Object.entries(kinds).map(([value,label])=>({value,label}));
 let db={households:[],meters:[],readings:[],tariffs:[],invoices:[],payments:[],standing_orders:[],provider_installments:[]},report=null;
 let account=null, houseTitle='Villa Kunterbunt', users=[];
@@ -22,11 +22,12 @@ function updateHouseShell(){
   $('accountName').textContent=account?.display_name||'';
   $('navUsers').hidden=!isAdmin();
   $('navSettings').hidden=!isAdmin();
+  $('navPost').hidden=!isAdmin();
   document.title=houseTitle+' · Hauskosten-Manager';
 }
 async function loadUsers(){const response=await api('/api/users');users=response.users;}
 async function refresh(){try{const [data,result,session]=await Promise.all([api('/api/state'),api(`/api/report?year=${year}`),api('/api/auth/me')]);db=data;report=result;account=session.user;houseTitle=session.house_title||'Villa Kunterbunt';if(view==='users'&&isAdmin())await loadUsers();updateHouseShell();render();}catch(err){notify(err.message,true);root.innerHTML=`<div class="notice error">${E(err.message)}</div>`;}}
-function go(name){if((name==='users'||name==='settings')&&!isAdmin()){notify('Nur Administratoren.',true);return;}view=name;document.querySelectorAll('[data-nav]').forEach(b=>b.classList.toggle('active',b.dataset.nav===name));$('crumbLabel').textContent=labels[name];$('sidebar').classList.remove('open');if(name==='users')loadUsers().then(render).catch(e=>notify(e.message,true));else render();window.scrollTo({top:0,behavior:'instant'});}
+function go(name){if((name==='users'||name==='settings'||name==='post')&&!isAdmin()){notify('Nur Administratoren.',true);return;}view=name;document.querySelectorAll('[data-nav]').forEach(b=>b.classList.toggle('active',b.dataset.nav===name));$('crumbLabel').textContent=labels[name];$('sidebar').classList.remove('open');if(name==='users')loadUsers().then(render).catch(e=>notify(e.message,true));else render();window.scrollTo({top:0,behavior:'instant'});}
 function page(title,subtitle,actions=''){return `<div class="page-head"><div><div class="eyebrow">${E(houseTitle)} · ${year}</div><h1>${title}</h1><p>${subtitle}</p></div><div class="head-actions">${actions}</div></div>`;}
 function addButton(type,label='Neuer Eintrag'){return `<button class="btn primary" data-add="${type}">＋ ${E(label)}</button>`;}
 function empty(icon,title,detail,button=''){return `<div class="empty"><div class="empty-icon">${icon}</div><h3>${title}</h3><p>${detail}</p>${button}</div>`;}
@@ -64,7 +65,7 @@ function dashboard(){
   const max=Math.max(...costs.map(x=>x[1]),1);
   const overdue=report.warnings.length;
   const noHouse=db.households.length===0;
-  return page('Alles im Blick','Verbräuche, Kosten und die Verteilung auf Eure Haushalte.',addButton('reading','Zählerstand eintragen')+addButton('invoice','Rechnung erfassen'))+
+  return page('Alles im Blick','Verbräuche, Kosten und die Verteilung auf Eure Haushalte.',(isAdmin()?'<button class="btn secondary" data-nav="post">Dokumente & Aufgaben</button>':'')+addButton('reading','Zählerstand eintragen')+addButton('invoice','Rechnung erfassen'))+
   (noHouse?`<div class="notice info"><b>Willkommen!</b> Legt zunächst Eure Haushalte an oder ladet fiktive Beispieldaten, um die Anwendung zu erkunden. <button class="btn secondary small" data-demo>Beispieldaten laden</button></div>`:'')+
   (overdue?`<div class="notice error">⚠ <b>Abrechnung unvollständig:</b> ${E(report.warnings[0])} <button class="btn secondary small" data-nav="report">Details ansehen</button></div>`:'')+
   remindersCard()+topStats()+`<div class="dashboard-grid"><div class="stack"><section class="card"><div class="card-head"><div><h2>Kosten nach Kategorie</h2><p>Abgerechnete Lieferantenrechnungen ${year}</p></div>${badge('Alle Kosten')}</div>${costs.length?`<div class="bar-chart">${costs.slice(0,7).map(([kind,c])=>`<div class="bar-column"><div class="bar" style="height:${Math.max(4,Math.round(c/max*127))}px" title="${E(kind)} ${currency(c)}"></div><small>${E(kinds[kind]||kind)}</small></div>`).join('')}</div><p class="chart-caption">Basis: Rechnungen mit Periodenende im Jahr ${year}</p>`:empty('▤','Noch keine Kosten','Erfasst Rechnungen, um die Auswertung zu starten.')}</section>
@@ -267,6 +268,8 @@ async function submitOwnPassword(form){
 }
 
 function render(){
+  if(view==='post'){renderPost();return;}
+  closePost();
   root.innerHTML=({dashboard,households,meters,tariffs,invoices,payments,report:reportPage,forecast:forecastPage,backup:backupPage,users:usersPage,settings:settingsPage,profile:profilePage}[view]||dashboard)();
   if(view==='forecast')runForecast().catch(e=>notify(e.message,true));
 }
