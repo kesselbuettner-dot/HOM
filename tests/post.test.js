@@ -448,3 +448,16 @@ test('Dokumenten-Teilergebnisse überleben Workflow-Neustart und werden bei OCR-
   assert.equal(db.prepare('SELECT review FROM post_documents').get().review,'manual');db.close();
  }
 });
+
+test('Dokumentenabgleich verarbeitet größere Stapel und zeigt übernommene Ergebnisse dauerhaft',async()=>{
+ const {DatabaseSync}=require('node:sqlite'),{createWorkflow}=require('../src/post');
+ const db=new DatabaseSync(':memory:');
+ const docs=Array.from({length:101},(_,i)=>({id:i+1,title:'Test',modified:'1',created:'2026-11-28',content:'Ein vollständiges Informationsschreiben ohne Auftrag.',correspondent:null,document_type:null}));
+ const options={db,atomic:fn=>fn(),approved:()=>true,config:{HOM_POST_ENABLED:'1'},paperless:{workflowScope:()=> 'fixture',workflowPage:async()=>({documents:docs,next:null}),workflowDocument:async id=>({...docs[id-1]}),applyDocumentTitle:async d=>d},garlic:{ready:true,model:'fixture',async analyze(){return {type:'information',confidence:'high',action_required:false,actions:[],payment:null,sender:null,recipient:null,invoice_number:null,invoice_date:null,payment_recipient:null,summary:'Information'};}}};
+ const workflow=createWorkflow(options);await workflow.sync();
+ assert.equal(workflow.queue().total,1);assert.equal(workflow.status().progress.analyzed,100);
+ await workflow.sync();assert.equal(workflow.status().progress.analyzed,101);
+ db.prepare("UPDATE post_documents SET review='queued'").run();await workflow.sync();
+ const restored=createWorkflow(options).status().progress;
+ assert.equal(restored.reused,100);assert.equal(restored.checked,201);assert.ok(restored.updated_at);db.close();
+});

@@ -157,7 +157,14 @@ async function pollKiQueue(target){
     const pages=Math.max(1,Math.ceil(result.total/result.page_size));
     if(kiPage>pages){kiPage=pages;return pollKiQueue(target);}
     const pageButton=(label,targetPage)=>'<button type="button" class="btn secondary small" data-ki-page="'+targetPage+'">'+label+'</button>';
-    target.innerHTML='<h2>Warteschlange ('+Number(result.total)+')</h2>'+postJobTable(result.items)+
+    const progress=result.progress;
+    const progressText=progress&&kiFilter!=='gmail'?'<div role="status"><h2>Dokumentenabgleich</h2><p>'+
+      (result.automatic?'Automatische Prüfung aktiv. ':'Automatische Prüfung pausiert. ')+
+      E(result.running?progress.stage:'Wartet auf den nächsten Abgleich')+'</p><p>'+Number(progress.checked)+' Dokumente abgeglichen · '+Number(progress.reused)+
+      ' vorhandene Prüfergebnisse übernommen · '+Number(progress.analyzed)+' neue Prüfungen abgeschlossen.</p>'+
+      '<p class="muted tiny">Zählung ab diesem Update. Übernommene Ergebnisse benötigen keine erneute KI-Anfrage. '+
+      (progress.updated_at?'Letzte Verarbeitung: '+E(new Date(progress.updated_at).toLocaleString('de-DE')):'')+'</p></div>':'';
+    target.innerHTML=progressText+'<h2>Warteschlange ('+Number(result.total)+')</h2>'+postJobTable(result.items)+
       '<div class="post-pager">'+(kiPage>1?pageButton('Zurück',kiPage-1):'')+
       '<span>Seite '+kiPage+' von '+pages+'</span>'+(kiPage<pages?pageButton('Weiter',kiPage+1):'')+'</div>'+
       '<h2>Letzte KI-Anfragen</h2><p class="muted tiny">Token/s stammen aus der Modellantwort oder dem Durchschnitt der abgeschlossenen Anfrage.</p>'+

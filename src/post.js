@@ -73,6 +73,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
     db.exec('ALTER TABLE post_documents ADD COLUMN paperless_type INTEGER');
   if (!db.prepare("PRAGMA table_info(post_tasks)").all().some(column=>column.name==='details'))
     db.exec('ALTER TABLE post_tasks ADD COLUMN details TEXT');
+  db.exec('CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL)');
   db.exec('CREATE TABLE IF NOT EXISTS post_analysis_parts(scope TEXT NOT NULL,document_id INTEGER NOT NULL,cache_key TEXT NOT NULL,part INTEGER NOT NULL,result TEXT NOT NULL,PRIMARY KEY(scope,document_id,cache_key,part))');
   const initiallyEnabled=config.HOM_POST_ENABLED==='1';
   let enabled=initiallyEnabled||automaticOverride!==undefined;
@@ -84,7 +85,24 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
   let lastDiscoveryAt=0;
   let lastFullDiscoveryAt=0;
   let lastError=null;
-  let timer;
+  let timer,backlogTimer;
+  let progress=null,progressScope=null;
+  function processingProgress(){
+    const s=scope();
+    if(!s||!approved())return null;
+    if(progressScope!==s){
+      const saved=db.prepare('SELECT value FROM settings WHERE key=?').get('post_progress_'+s);
+      progress=saved?JSON.parse(saved.value):{checked:0,reused:0,analyzed:0,errors:0,stage:'Noch kein Abgleich',document_id:null,updated_at:null};
+      progressScope=s;
+    }
+    return progress;
+  }
+  function track(kind,id,stage){
+    const state=processingProgress();if(!state)return;
+    if(kind){state[kind]++;if(kind!=='errors')state.checked++;}
+    state.document_id=id;state.stage=stage;state.updated_at=isoNow();
+    db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('post_progress_'+progressScope,JSON.stringify(state));
+  }
 
   function scope() { return paperless.workflowScope(); }
   function ready() { return Boolean(enabled&&scope()&&approved()&&garlic.ready); }
@@ -218,6 +236,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
   }
 
   async function process(row) {
+    track(null,row.id,'Dokument im Archiv prüfen');
     try {
       const raw=await paperless.workflowDocument(row.id);
       if (raw.modified&&row.modified!==raw.modified) {
@@ -239,6 +258,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
           const review=previous?.event==='manual'?'manual':'passed';
           setResult(row,review,row.archive,review==='manual'?row.issue||'Vorhandene Analyse benötigt eine manuelle Prüfung.':null,digest,row.analysis,row.payment);
           event(row.scope,row.id,'HOME','unchanged');
+          track('reused',row.id,'Vorhandenes Prüfergebnis übernommen');
         });
         return;
       }
@@ -254,6 +274,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
       const reviewPrompts=prompts(),reviewDate=today();
       const cacheKey=hash({digest,prompts:reviewPrompts,date:reviewDate,model:garlic.model,version:2});
       db.prepare('DELETE FROM post_analysis_parts WHERE scope=? AND document_id=? AND cache_key<>?').run(row.scope,row.id,cacheKey);
+      track(null,row.id,'Vollständigen Dokumentinhalt prüfen');
       const result=await analyzeDocument(garlic,input,reviewPrompts,reviewDate,()=>{
         if (!ready()||scope()!==row.scope) return false;
         return Boolean(db.prepare('UPDATE post_documents SET lease_until=? WHERE scope=? AND id=? AND visible=1 AND lease=?')
@@ -301,6 +322,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
         db.prepare('UPDATE post_documents SET modified=?,title=? WHERE scope=? AND id=?')
           .run(archived.modified,archived.title,row.scope,row.id);
         saveResult(row,archived,savedDigest,result);
+        track('analyzed',row.id,'Neue Dokumentenprüfung abgeschlossen');
         db.prepare('DELETE FROM post_analysis_parts WHERE scope=? AND document_id=?').run(row.scope,row.id);
         event(row.scope,row.id,'HOME',archived.title!==confirmed.title?'title_updated':'title_skipped',
           archived.naming_note||null);
@@ -312,6 +334,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
           event(row.scope,row.id,'HOME','access_removed');
           return;
         }
+        track('errors',row.id,'Prüfung wird später erneut versucht');
         const attempts=row.attempts+1;
         const review=attempts>=4?'failed':'queued';
         const message=err.status||['configuration','invalid_response','garlic_http','garlic_timeout','garlic_unreachable'].includes(err.code)
@@ -327,6 +350,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
     const mayRun=()=>ready()&&(manual||automatic);
     if (!mayRun()||current) return current;
     const s=scope();
+    let batchFailed=false;
     current=(async()=>{
       try {
         if (forceDiscovery||Date.now()-lastDiscoveryAt>=interval) {
@@ -336,7 +360,8 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
         }
         lastSync=isoNow();
         lastError=null;
-        for (let count=0;count<10&&mayRun();count++) {
+        const batchStarted=Date.now();
+        for (let count=0;count<100&&mayRun()&&Date.now()-batchStarted<30000;count++) {
           if (Date.now()-lastDiscoveryAt>=interval) {
             await discover(s,false);
             lastDiscoveryAt=Date.now();
@@ -345,7 +370,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
           if (!row) break;
           await process(row);
           const pending=db.prepare('SELECT attempts FROM post_documents WHERE scope=? AND id=?').get(s,row.id);
-          if (pending?.attempts>0) break; // Keep the rest of the queue intact during an upstream outage.
+          if (pending?.attempts>0){batchFailed=true;break;} // Keep the rest of the queue intact during an upstream outage.
         }
         if (mayRun()&&Date.now()-lastFullDiscoveryAt>=Math.max(interval,300000)) {
           await discover(s,true);
@@ -354,14 +379,24 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
       } catch (err) {
         lastError=err.status?err.message:'Der Posteingang konnte nicht abgeglichen werden.';
       }
-    })().finally(()=>{ current=null; });
+    })().finally(()=>{
+      current=null;
+      if(timer&&automatic&&ready()&&scope()===s&&!lastError&&!batchFailed){
+        const next=db.prepare("SELECT 1 FROM post_documents WHERE scope=? AND visible=1 AND review='queued' AND retry_at<=? AND attempts=0 LIMIT 1").get(s,Date.now());
+        if(next){
+          clearTimeout(backlogTimer);
+          backlogTimer=setTimeout(()=>{backlogTimer=null;if(automatic)sync(false,false);},5000);
+          backlogTimer.unref();
+        }
+      }
+    });
     return current;
   }
 
   function status() {
     return {enabled,automatic,configured:Boolean(scope()),approved:approved(),garlic_ready:garlic.ready,model:garlic.model,
       readable_archive:Boolean(paperless.readableWorkflow),interval_seconds:interval/1000,
-      running:Boolean(current),last_sync:lastSync,error:lastError,activity:garlic.activity?.()};
+      running:Boolean(current),last_sync:lastSync,error:lastError,progress:processingProgress(),activity:garlic.activity?.()};
   }
 
   function actionableCount() {
@@ -400,7 +435,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
         .map(job=>({...job,status:job.retry_at>Date.now()?'retry':'waiting'}));
     }
     return {items:[...inFlight.slice(offset,offset+limit),...queued],total:inFlight.length+total,
-      page,page_size:limit,recent:recent.filter(matches)};
+      page,page_size:limit,recent:recent.filter(matches),progress:processingProgress(),automatic,running:Boolean(current)};
   }
 
   function recheckAll(actor) {
@@ -690,7 +725,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
     sync(false,false);
   }
 
-  function stop() { clearInterval(timer);timer=null; }
+  function stop() { clearInterval(timer);clearTimeout(backlogTimer);timer=null;backlogTimer=null; }
 
   function setAutomatic(value,persist) {
     if (value&&(!scope()||!approved()||!garlic.ready))
