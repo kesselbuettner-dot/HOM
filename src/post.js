@@ -73,6 +73,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
     db.exec('ALTER TABLE post_documents ADD COLUMN paperless_type INTEGER');
   if (!db.prepare("PRAGMA table_info(post_tasks)").all().some(column=>column.name==='details'))
     db.exec('ALTER TABLE post_tasks ADD COLUMN details TEXT');
+  db.exec('CREATE TABLE IF NOT EXISTS post_analysis_parts(scope TEXT NOT NULL,document_id INTEGER NOT NULL,cache_key TEXT NOT NULL,part INTEGER NOT NULL,result TEXT NOT NULL,PRIMARY KEY(scope,document_id,cache_key,part))');
   const initiallyEnabled=config.HOM_POST_ENABLED==='1';
   let enabled=initiallyEnabled||automaticOverride!==undefined;
   let automatic=automaticOverride??initiallyEnabled;
@@ -250,10 +251,21 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
         });
         return;
       }
-      const result=await analyzeDocument(garlic,input,prompts(),today(),()=>{
+      const reviewPrompts=prompts(),reviewDate=today();
+      const cacheKey=hash({digest,prompts:reviewPrompts,date:reviewDate,model:garlic.model,version:2});
+      db.prepare('DELETE FROM post_analysis_parts WHERE scope=? AND document_id=? AND cache_key<>?').run(row.scope,row.id,cacheKey);
+      const result=await analyzeDocument(garlic,input,reviewPrompts,reviewDate,()=>{
         if (!ready()||scope()!==row.scope) return false;
         return Boolean(db.prepare('UPDATE post_documents SET lease_until=? WHERE scope=? AND id=? AND visible=1 AND lease=?')
           .run(Date.now()+600000,row.scope,row.id,row.lease).changes);
+      },{
+        get(part){
+          const saved=db.prepare('SELECT result FROM post_analysis_parts WHERE scope=? AND document_id=? AND cache_key=? AND part=?').get(row.scope,row.id,cacheKey,part);
+          return saved?JSON.parse(saved.result):null;
+        },
+        put(part,result){
+          db.prepare('INSERT OR REPLACE INTO post_analysis_parts VALUES(?,?,?,?,?)').run(row.scope,row.id,cacheKey,part,JSON.stringify(result));
+        }
       });
       if (!result) return;
       const confirmed=await paperless.workflowDocument(row.id);
@@ -289,6 +301,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
         db.prepare('UPDATE post_documents SET modified=?,title=? WHERE scope=? AND id=?')
           .run(archived.modified,archived.title,row.scope,row.id);
         saveResult(row,archived,savedDigest,result);
+        db.prepare('DELETE FROM post_analysis_parts WHERE scope=? AND document_id=?').run(row.scope,row.id);
         event(row.scope,row.id,'HOME',archived.title!==confirmed.title?'title_updated':'title_skipped',
           archived.naming_note||null);
       });

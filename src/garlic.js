@@ -308,19 +308,26 @@ function validate(raw,content,today) {
   return {data,actions,payment,issues:[...issues]};
 }
 
-async function analyzeDocument(garlic,document,prompts,today,mayContinue=()=>true) {
+async function analyzeDocument(garlic,document,prompts,today,mayContinue=()=>true,cache=null) {
   const {content}=document;
-  const limit=16000;
+  const limit=6000;
+  if (!mayContinue()) return null;
   if (content.length<=limit) return validate(await garlic.analyze(document,prompts),content,today);
 
-  const step=limit-1200;
+  const step=limit-800;
   const total=1+Math.ceil((content.length-limit)/step);
   const sections=[];
   for (let index=0;index<total;index++) {
     if (!mayContinue()) return null;
     const part=content.slice(index*step,index*step+limit);
-    const raw=await garlic.analyze({...document,content:part},prompts,{number:index+1,total});
-    sections.push(validate(raw,part,today));
+    let result=cache?.get(index);
+    if(!result){
+      const raw=await garlic.analyze({...document,content:part},prompts,{number:index+1,total});
+      result=validate(raw,part,today);
+      if(!mayContinue())return null;
+      cache?.put(index,result);
+    }
+    sections.push(result);
   }
   const primary=sections.find(section=>section.data.type!=='other')||sections[0];
   const cancellation=sections.map(section=>section.data.cancellation).filter(Boolean);
@@ -339,7 +346,7 @@ async function analyzeDocument(garlic,document,prompts,today,mayContinue=()=>tru
     ...candidate,due:dates.size===1?[...dates][0]:null,
     assessment:dates.size>1?'Mehrere mögliche Kündigungstermine im Dokument gefunden. Klauseln und Vertragsstand gemeinsam prüfen.':candidate.assessment
   };
-  if (deadlines.size) data.section_deadlines=[...deadlines.values()].sort((a,b)=>a.due.localeCompare(b.due)).slice(0,25);
+  if (deadlines.size) data.section_deadlines=[...deadlines.values()].sort((a,b)=>a.due.localeCompare(b.due));
   return {data,actions:[],payment:null,issues:['Langes Dokument abschnittsweise geprüft. Ergebnisse anhand des vollständigen Dokuments bestätigen.']};
 }
 

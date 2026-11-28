@@ -96,7 +96,7 @@ test('Lange OCR-Texte erreichen Qwen vollständig in überlappenden Abschnitten'
   const received=[];
   const garlic={analyze:async(document,prompts,section)=>{
     received.push(document.content);
-    assert.equal(section.total,3);
+    assert.equal(section.total,7);
     return {type:'contract',confidence:'high',action_required:false,actions:[],payment:null,
       sender:null,recipient:null,invoice_number:null,invoice_date:null,payment_recipient:null,
       summary:'Vertragsabschnitt.',
@@ -105,7 +105,7 @@ test('Lange OCR-Texte erreichen Qwen vollständig in überlappenden Abschnitten'
       }:null};
   }};
   const result=await analyzeDocument(garlic,{content},{},'2026-12-01');
-  assert.equal(received.map((part,i)=>i?part.slice(1200):part).join(''),content);
+  assert.equal(received.map((part,i)=>i?part.slice(800):part).join(''),content);
   assert.equal(result.data.cancellation.due,due);
   assert.match(result.issues[0],/abschnittsweise/);
   assert.equal(result.payment,null);
@@ -410,4 +410,41 @@ test('Gmail-KI-Stapel verlangen eindeutige IDs und trennen die Antworten',async(
  const result=await garlic.classifyMails([{text:'Originalangebot'},{text:'Persönlicher Inhalt'}]);
  assert.equal(result[0].kind,'advertising');assert.equal(result[1].kind,'keep');
  invalid=true;await assert.rejects(garlic.classifyMails([{},{}]),{code:'invalid_response'});
+});
+
+test('Abschnittsprüfung setzt nach Timeout fort und deckt jedes OCR-Zeichen samt Randfristen ab',async()=>{
+ const clause='Bitte reichen Sie die Bestätigung bis 18.12.2026 nach.';
+ const content='x'.repeat(5170)+clause+'y'.repeat(11000)+clause;
+ const parts=new Map(),received=[];let fail=true;
+ const garlic={async analyze(doc,_prompts,section){
+   received.push(section.number);
+   if(section.number===2&&fail)throw Object.assign(new Error('Timeout'),{code:'garlic_timeout'});
+   return {type:'information',confidence:'high',action_required:doc.content.includes(clause),actions:doc.content.includes(clause)?[{kind:'submit',description:'Bestätigung nachreichen',priority:'normal',due:'2026-12-18',evidence:clause}]:[],payment:null,sender:null,recipient:null,invoice_number:null,invoice_date:null,payment_recipient:null,summary:'Dokumentenabschnitt'};
+ }};
+ const cache={get:i=>parts.get(i),put:(i,result)=>parts.set(i,result)};
+ await assert.rejects(analyzeDocument(garlic,{content},{},'2026-12-01',()=>true,cache),{code:'garlic_timeout'});
+ assert.equal(parts.size,1);fail=false;
+ const result=await analyzeDocument(garlic,{content},{},'2026-12-01',()=>true,cache);
+ assert.equal(received.filter(n=>n===1).length,1);
+ assert.ok(result.data.section_deadlines.some(x=>x.due==='2026-12-18'));
+ assert.equal(parts.size,Math.ceil((content.length-6000)/5200)+1);
+});
+
+test('Dokumenten-Teilergebnisse überleben Workflow-Neustart und werden bei OCR-Änderung verworfen',async()=>{
+ const {DatabaseSync}=require('node:sqlite'),{createWorkflow}=require('../src/post');
+ for(const changed of [false,true]){
+  const db=new DatabaseSync(':memory:');db.exec('CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT)');
+  const doc={id:1,title:'Test',modified:'1',created:'2026-11-28',content:'a'.repeat(9000),correspondent:null,document_type:null};
+  const calls=[];let fail=true;
+  const paperless={workflowScope:()=> 'fixture',workflowPage:async()=>({documents:[doc],next:null}),workflowDocument:async()=>({...doc}),applyDocumentTitle:async d=>d};
+  const garlic={ready:true,model:'fixture',async analyze(_doc,_prompts,part){calls.push(part.number);if(fail&&part.number===2)throw Object.assign(new Error('Timeout'),{code:'garlic_timeout'});return {type:'information',confidence:'high',action_required:false,actions:[],payment:null,sender:null,recipient:null,invoice_number:null,invoice_date:null,payment_recipient:null,summary:'Testabschnitt'};}};
+  const options={db,atomic:fn=>fn(),paperless,garlic,approved:()=>true,config:{HOM_POST_ENABLED:'1'}};
+  await createWorkflow(options).sync();assert.equal(db.prepare('SELECT COUNT(*) n FROM post_analysis_parts').get().n,1);
+  fail=false;if(changed)doc.content='b'+doc.content.slice(1);
+  db.prepare('UPDATE post_documents SET retry_at=0').run();
+  await createWorkflow(options).sync();
+  assert.equal(calls.filter(x=>x===1).length,changed?2:1);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM post_analysis_parts').get().n,0);
+  assert.equal(db.prepare('SELECT review FROM post_documents').get().review,'manual');db.close();
+ }
 });
