@@ -97,7 +97,16 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
       let results;
       try{
         results=garlic.classifyMails?await garlic.classifyMails(inputs):await Promise.all(inputs.map(input=>garlic.classifyMail(input)));
-      }catch(error){for(const item of candidates)retry(item.message);throw error;}
+      }catch(error){
+        if(error.code==='invalid_response'&&garlic.classifyMails){
+          results=[];
+          for(let index=0;index<inputs.length;index++){
+            progress.stage='KI-Einzelprüfung '+(index+1)+' von '+inputs.length;checkpoint();
+            try{results.push(await garlic.classifyMail(inputs[index]));}
+            catch(singleError){for(const item of candidates)retry(item.message);throw singleError;}
+          }
+        }else{for(const item of candidates)retry(item.message);throw error;}
+      }
       for(let index=0;index<candidates.length;index++){
         const item=candidates[index],result=results[index],evidence=normalize(result?.evidence);
         let category=null;

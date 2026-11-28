@@ -112,3 +112,14 @@ test('KI-Stapel ordnen Belege einzeln zu und speichern Verschiebungen und Fortsc
  service.save(policy);assert.equal(service.status().totals.moved,6);
  db.close();
 });
+
+test('Ungültige Stapelantwort fällt auf beleggebundene Einzelprüfungen zurück',async()=>{
+ const db=new DatabaseSync(':memory:'),now=Date.now(),offer='Unser Wochenangebot bietet günstige Gartenmöbel für den Sommer.';
+ const messages=[1,2].map(uid=>({uid,emailId:String(uid),size:100,flags:new Set(),labels:new Set(),internalDate:new Date(now-40*86400000),envelope:{}}));
+ const service=createMailRules({db,account:'fallback',clock:()=>now,protectedCorrespondence:()=>false,parse:async()=>({text:offer,headers:new Map([['list-id','fixture']]),attachments:[]})});
+ const policy=defaults();policy.enabled=true;policy.categories.advertising.action='trash';service.save(policy);
+ let singles=0,moved=0;
+ const client={capabilities:new Set(['MOVE']),async getMailboxLock(){return {release(){}};},async search(q){return q.gmraw?[]:[1,2];},async fetchAll(){return messages;},async fetchOne(id,q){return {...messages[id-1],...(q.source?{source:Buffer.from('fixture')}:{})};},async messageMove(){moved++;return true;}};
+ await service.sync(client,[{specialUse:'\\Trash',path:'Trash'}],{async classifyMails(){throw Object.assign(new Error('Format'),{code:'invalid_response'});},async classifyMail(){singles++;return {kind:'advertising',evidence:offer};}});
+ assert.equal(singles,2);assert.equal(moved,2);assert.equal(service.status().lastError,null);assert.equal(service.status().progress.remaining,0);db.close();
+});

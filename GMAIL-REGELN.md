@@ -13,3 +13,5 @@ Die Oberfläche zeigt das Einlesen des Posteingangs, anschließend den Anteil be
 Fortschritt wird kontobezogen in settings gespeichert. Erfolgreiche Verschiebungen werden mit Gmail-Nachrichten-ID, Kategorie und Zeitpunkt in mail_rule_moves gezählt. Der Gesamtzähler bleibt nach Neustarts und Regeländerungen erhalten und beginnt mit Einführung dieser Funktion; frühere Verschiebungen werden nicht nachträglich geschätzt. Bei einem Absturz zwischen Gmail-Verschiebung und Datenbankschreibvorgang kann der Zähler zu niedrig sein.
 
 Validierung: Regressionstests prüfen Einzelbelege im Stapel, eindeutige Antwort-IDs, Aufbewahrung und Schutzangaben, Fortsetzung großer Rückstände, Neustartbeständigkeit der Zahlen sowie die Anzeige des Fortschritts.
+
+Ungültige Stapelantworten werden sicher einzeln nachgeprüft. Einzelne Mails verwenden direkt das bewährte Einzelantwortformat. Live-Verbindungstest mit zwei synthetischen Mails: beide korrekt zugeordnet, Antwort in rund neun Sekunden; dies ist kein Durchsatzversprechen für lange echte Mails.

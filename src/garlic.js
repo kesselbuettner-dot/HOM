@@ -140,6 +140,7 @@ function createGarlic(config=process.env, send=fetch) {
   }
   async function classifyMails(mails) {
     if(!Array.isArray(mails)||!mails.length||mails.length>4)throw problem('Ungültiger Mailstapel.');
+    if(mails.length===1)return [await classifyMail(mails[0])];
     const system=mailSystem(mails[0])+'\nFür diesen Stapel antworte stattdessen mit {"results":[{"id":0,"kind":"advertising|newsletter|keep|uncertain","evidence":"wörtlicher Beleg oder null","keywords":[]}]}. Jede id genau einmal. Jede Mail getrennt prüfen; niemals Inhalte oder Belege zwischen Mails übertragen.';
     const result=await complete(system,{mails:mails.map((mail,id)=>({id,...mail}))},1536,{kind:'gmail',count:mails.length},Math.max(timeout,180000));
     const rows=result?.results;
