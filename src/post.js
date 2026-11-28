@@ -28,6 +28,25 @@ const today=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Berlin',year:'
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const error=(message,status=400)=>Object.assign(new Error(message),{status});
 const isoNow=()=>new Date().toISOString();
+function documentMailContacts(content,sender) {
+  const matches=new Map();
+  const lines=String(content||'').split(/\r?\n/);
+  const origin=String(sender||'').toLowerCase().match(/[a-zäöü]{4,}/g)||[];
+  for (const line of lines) {
+    for (const hit of line.matchAll(/\b[a-z0-9][a-z0-9._%+-]*@[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.[a-z]{2,24}\b/gi)) {
+      const email=hit[0].toLowerCase();
+      if (email.length>254||/\.\.|^(?:no[.-]?reply|do[.-]?not[.-]?reply)@/i.test(email)) continue;
+      const domain=email.split('@')[1].replace(/[^a-zäöü]/g,'');
+      const strong=origin.some(word=>domain.includes(word))||/\b(?:e[ -]?mail|kontakt|service)\b/i.test(line);
+      const previous=matches.get(email)||false;
+      matches.set(email,previous||strong);
+    }
+  }
+  const emails=[...matches.keys()];
+  const strong=emails.filter(email=>matches.get(email));
+  return {options:emails.slice(0,20),suggested:strong.length===1?strong[0]:null};
+}
+
 function archiveState(doc) {
   if (!doc.title||doc.title==='Dokument'||!isoDate(doc.created)||!doc.correspondent||!doc.document_type) return 'present';
   return doc.has_file?'complete':'metadata';
@@ -433,8 +452,10 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
 
   async function detail(id) {
     const {row,raw}=await accessible(id);
-    const tasks=tasksFor(row.scope,row.id).map(task=>({...task,mail:correspondence?.history(task.id)||[]}));
-    return {...viewDocument(row),url:raw.url,tasks,mail_ready:Boolean(correspondence?.ready),mail_error:correspondence?.status()||null,
+    const tasks=tasksFor(row.scope,row.id).map(task=>({...task,mail:correspondence?.history(task.id)||[],gmail_draft:Boolean(correspondence?.hasDraft(task.id))}));
+    const doc=viewDocument(row);
+    return {...doc,url:raw.url,tasks,mail_contacts:documentMailContacts(raw.content,doc.analysis?.sender),
+      mail_ready:Boolean(correspondence?.ready),mail_error:correspondence?.status()||null,
       history:db.prepare('SELECT actor,event,detail,at FROM post_events WHERE scope=? AND document_id=? ORDER BY id DESC LIMIT 100').all(row.scope,row.id)};
   }
 
@@ -457,7 +478,9 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
         details.draft=parseDraft(input);
         details.draft.attachment=input.attachment===true;
         db.prepare('UPDATE post_tasks SET details=?,custom=1 WHERE id=?').run(JSON.stringify(details),task.id);
-        return {notice:'E-Mail-Entwurf gespeichert.'};
+        if (!correspondence.ready||!details.draft.email||!details.draft.subject||!details.draft.text)
+          return {notice:'Entwurf in HOM gespeichert. Gmail benötigt Adresse, Betreff und Nachricht.'};
+        return correspondence.saveDraft(task,input,()=>preview(row.id));
       }
       case 'send': {
         const result=await correspondence.send(task,input,()=>preview(row.id));
@@ -643,4 +666,4 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
   return {status,actionableCount,queue,overview,reviewBatch,detail,preview,correspond,change,prompts,savePrompts,recheckAll,sync,start,stop};
 }
 
-module.exports={createWorkflow};
+module.exports={createWorkflow,documentMailContacts};

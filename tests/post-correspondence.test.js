@@ -80,3 +80,57 @@ test('HOM-Korrespondenz verbindet Versand, Paperless-Beleg und Gmail-Antwort ohn
   assert.equal(service.isProtected({threadId:'thread-manual'}),true);
   await assert.rejects(service.link(tasks(1),{message_id:'manual@vendor.test'}),{status:409});
 });
+
+test('Speichern legt den Entwurf in Gmail ab, ersetzt die eigene alte Version und erkennt Versand',async t=>{
+  const db=new DatabaseSync(':memory:');
+  t.after(()=>db.close());
+  db.exec("CREATE TABLE post_tasks (id INTEGER PRIMARY KEY, document_id INTEGER, status TEXT, custom INTEGER DEFAULT 0, details TEXT DEFAULT '{}'); INSERT INTO post_tasks VALUES(1,12,'open',0,'{}')");
+  const atomic=fn=>{
+    db.exec('BEGIN');
+    try {const value=fn();db.exec('COMMIT');return value;}
+    catch(error){db.exec('ROLLBACK');throw error;}
+  };
+  let selected='', next=0, appended=0;
+  const entries=[];
+  const user='hom@example.test';
+  const client={
+    async list(){return [{path:'Drafts',specialUse:'\\Drafts'},{path:'Trash',specialUse:'\\Trash'},
+      {path:'Sent',specialUse:'\\Sent'},{path:'All',specialUse:'\\All'}];},
+    async getMailboxLock(box){selected=box;return {release(){}};},
+    async search(query){return entries.filter(item=>item.box===selected&&(query.header?
+      item.envelope.messageId===query.header['message-id']:
+      query.subject?item.envelope.subject===query.subject:item.threadId===query.threadId)).map(item=>item.uid);},
+    async fetchOne(uid){return entries.find(item=>item.uid===uid);},
+    async append(box,raw,flags){
+      assert.equal(box,'Drafts');
+      assert.ok(flags.includes('\\Draft'));
+      const options=JSON.parse(raw.toString());
+      entries.push({box,uid:++next,emailId:String(next),source:raw,size:raw.length,flags:new Set(flags),
+        envelope:{subject:options.subject,messageId:options.messageId,from:[{address:options.from}],to:[{address:options.to}]}});
+      appended++;
+      return {uid:next};
+    },
+    async messageMove(uid,box){entries.find(item=>item.uid===uid).box=box;return true;},
+    async fetchAll(items){return entries.filter(item=>items.includes(item.uid));},
+    close(){}
+  };
+  const service=createCorrespondence({db,atomic,config:{HOM_MAIL_USER:user,HOM_MAIL_PASSWORD_FILE:'test'},readSecret:()=> 'test',
+    imap:()=>client,compose:options=>Buffer.from(JSON.stringify(options)),
+    parse:async source=>({text:JSON.parse(source.toString()).text})});
+  const task={id:1,document_id:12,status:'open'};
+  const draft={recipient:'Firma',email:'kontakt@example.test',subject:'Reparaturanfrage',text:'Erster Entwurf'};
+  assert.match((await service.saveDraft(task,draft)).notice,/Gmail/);
+  await service.saveDraft(task,draft);
+  assert.equal(appended,1);
+  await service.saveDraft(task,{...draft,text:'Zweiter Entwurf'});
+  assert.equal(appended,2);
+  assert.equal(entries.filter(item=>item.box==='Drafts').length,1);
+  assert.equal(entries.filter(item=>item.box==='Trash').length,1);
+  const sent=entries.find(item=>item.box==='Drafts');
+  Object.assign(sent,{box:'Sent',threadId:'thread-test',internalDate:new Date()});
+  sent.envelope.messageId='<gmail-generated@example.test>';
+  assert.equal(await service.sync(1),true);
+  assert.equal(service.hasDraft(1),false);
+  assert.equal(service.history(1)[0].state,'sent');
+  assert.equal(service.history(1)[0].body,'Zweiter Entwurf');
+});
