@@ -64,18 +64,33 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
     try{
       const ids=await client.search({all:true},uid);
       const promotions=new Set(await client.search({gmraw:'category:promotions'},uid));
-      let count=0;
-      for(let offset=0;offset<ids.length;offset+=100){
-        const messages=await client.fetchAll(ids.slice(offset,offset+100),meta,uid);
+      const pending=[];
+      for(let offset=0;offset<ids.length;offset+=500){
+        const messages=await client.fetchAll(ids.slice(offset,offset+500),meta,uid);
         for(const message of messages){
-          if(!message.emailId||isProtected(message)||message.size>512*1024)continue;
-          const previous=checked.get(account,message.emailId);
-          if(previous&&clock()-previous.checked_at<DAY)continue;
-          if(count>=8){progress.remaining++;continue;}
-          count++;
+          if(!message.emailId)continue;
+          const checkedAt=checked.get(account,message.emailId)?.checked_at||0;
+          if(checkedAt&&clock()-checkedAt<DAY)continue;
+          if(isProtected(message)||message.size>512*1024){
+            remember.run(account,message.emailId,clock(),null);
+            continue;
+          }
+          pending.push({message,checkedAt});
+        }
+        progress.remaining=pending.length;
+      }
+      pending.sort((a,b)=>a.checkedAt-b.checkedAt||Number(promotions.has(b.message.uid))-Number(promotions.has(a.message.uid))||b.message.uid-a.message.uid);
+      let classifications=0;
+      for(const {message} of pending){
+          if(progress.checked>=120||classifications>=8)break;
+          progress.checked++;
+          progress.remaining--;
           progress.stage='Nachrichteninhalt lesen';
           const raw=await client.fetchOne(message.uid,{source:true},uid);
-          if(!raw?.source||raw.emailId!==message.emailId||raw.source.length>512*1024)continue;
+          if(!raw?.source||raw.emailId!==message.emailId||raw.source.length>512*1024){
+            remember.run(account,message.emailId,clock()-DAY+600000,null);
+            continue;
+          }
           const mail=await parse(raw.source);
           const text=String(mail.text||'');
           const full=String(mail.subject||'')+'\n'+text;
@@ -90,6 +105,7 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
               /\b(bulk|list)\b/i.test(String(mail.headers?.get('precedence')||''));
             if(!bulk&&!promotions.has(message.uid)){remember.run(account,message.emailId,clock(),null);continue;}
             progress.stage='KI prüft Inhalt';
+            classifications++;
             let result;
             try{
               result=await garlic.classifyMail({subject:String(mail.subject||'').slice(0,400),text:text.slice(0,12000),
@@ -107,7 +123,6 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
               }
             }
           }
-          progress.checked++;
           remember.run(account,message.emailId,clock(),category);
           if(!category)continue;
           const rule=policy.categories[category];
@@ -120,7 +135,6 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
             JSON.stringify(latest.envelope)!==JSON.stringify(message.envelope)||JSON.stringify(rules)!==snapshot)continue;
           if(!await client.messageMove(message.uid,trash,uid))throw new Error('Mail konnte nicht in den Papierkorb verschoben werden.');
           progress.moved++;
-        }
       }
       progress.stage='Durchlauf abgeschlossen';
     }catch(error){

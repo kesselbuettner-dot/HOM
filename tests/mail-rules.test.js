@@ -52,7 +52,7 @@ test('Inhaltsprüfung, Aufbewahrung, Schutzangaben und bestätigte KI-Schlagwör
   policy.categories.coupon.action='trash';policy.categories.coupon.days=0;
   service.save(policy);
   await service.sync(client,boxes,garlic);
-  assert.deepEqual(moved,[[1,'Trash'],[3,'Trash'],[5,'Trash']]);
+  assert.deepEqual(moved.sort((a,b)=>a[0]-b[0]),[[1,'Trash'],[3,'Trash'],[5,'Trash']]);
   assert.equal(messages[2].flags.has('\\Seen'),true);
   assert.equal(service.status().suggestions.length,1);
   assert.equal(service.status().suggestions[0].keyword,'sommeraktion');
@@ -67,4 +67,29 @@ test('Inhaltsprüfung, Aufbewahrung, Schutzangaben und bestätigte KI-Schlagwör
   assert.equal(classified,before+1);
   db.close();
 });
+
+test('Großer Rückstau erreicht ungeprüfte Mails vor wiederholten Prüfungen',async()=>{
+ const db=new DatabaseSync(':memory:');
+ const now=Date.now();
+ const messages=Array.from({length:130},(_,i)=>({uid:i+1,emailId:String(i+1),size:100,flags:new Set(),labels:new Set()}));
+ const read=[];
+ const service=createMailRules({db,account:'backlog',clock:()=>now,protectedCorrespondence:()=>false,
+   parse:async()=>({subject:'Information',text:'Allgemeine Nachricht ohne individuellen Werbeinhalt.',headers:new Map(),attachments:[]})});
+ const policy=defaults();policy.enabled=true;service.save(policy);
+ const client={capabilities:new Set(['MOVE']),async getMailboxLock(){return {release(){}};},
+   async search(query){return query.gmraw?[]:messages.map(m=>m.uid);},
+   async fetchAll(ids){return messages.filter(m=>ids.includes(m.uid));},
+   async fetchOne(id){read.push(id);return {...messages[id-1],source:Buffer.from('fixture')};}};
+ const boxes=[{specialUse:'\\Trash',path:'Trash'}];
+ const garlic={classifyMail(){throw new Error('Keine KI für gewöhnliche Nachricht nötig.');}};
+ await service.sync(client,boxes,garlic);
+ assert.equal(service.status().progress.checked,120);
+ assert.equal(service.status().progress.remaining,10);
+ await service.sync(client,boxes,garlic);
+ assert.equal(service.status().progress.checked,10);
+ assert.equal(service.status().progress.remaining,0);
+ assert.equal(new Set(read).size,130);
+ db.close();
+});
+
 
