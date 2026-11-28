@@ -103,3 +103,12 @@ test('Die Korrespondenz liegt direkt neben dem Dokument und maskiert Mail-Inhalt
  assert.match(html,/&lt;script&gt;test&lt;\/script&gt;/);
  assert.doesNotMatch(html,/<script>test<\/script>/);
 });
+
+test('Gmail zeigt Gesamtfortschritt, dauerhafte Verschiebungen und den aktuellen Stapel',()=>{
+ const ctx=pageRender();
+ ctx.mailFixture={ready:true,mode:'quarantine',automatic:true,running:true,counts:{},mailRules:{rules:{enabled:true},progress:{stage:'KI prüft 4 Mails',total:1000,scanned:1000,processed:600,remaining:400,checked:24,moved:3,updatedAt:Date.now()},totals:{moved:17},ai:{active:{kind:'document'}}}};
+ const status=vm.runInContext('mailTriageStatus(mailFixture)',ctx);
+ assert.match(status,/600 von 1000/);assert.match(status,/60 %/);assert.match(status,/400 noch offen/);assert.match(status,/24 geprüft, 3 verschoben/);assert.match(status,/Insgesamt 17/);assert.match(status,/wartet auf/);
+ vm.runInContext("account={role:'admin'}",ctx);
+ assert.match(vm.runInContext('settingsPage()',ctx),/id="mailRuleProgress"/);
+});

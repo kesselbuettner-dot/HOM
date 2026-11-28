@@ -399,3 +399,15 @@ test('Dokumentenautomatik lässt sich pausieren, während manueller Abgleich erh
   assert.equal(restored.status().automatic,false);
   assert.equal(restored.status().enabled,true);
 });
+
+test('Gmail-KI-Stapel verlangen eindeutige IDs und trennen die Antworten',async()=>{
+ let invalid=false;
+ const garlic=createGarlic({HOM_GARLIC_URL:'http://localhost',HOM_GARLIC_API_KEY:'test'},async(_url,options)=>{
+   const body=JSON.parse(options.body),input=JSON.parse(body.messages[1].content);
+   assert.deepEqual(input.mails.map(m=>m.id),[0,1]);
+   return Response.json({choices:[{message:{content:JSON.stringify({results:invalid?[{id:0},{id:0}]:[{id:1,kind:'keep'},{id:0,kind:'advertising',evidence:'Originalangebot'}]})}}]});
+ });
+ const result=await garlic.classifyMails([{text:'Originalangebot'},{text:'Persönlicher Inhalt'}]);
+ assert.equal(result[0].kind,'advertising');assert.equal(result[1].kind,'keep');
+ invalid=true;await assert.rejects(garlic.classifyMails([{},{}]),{code:'invalid_response'});
+});

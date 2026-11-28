@@ -1,0 +1,15 @@
+# Gmail-Prüfung: Rückstand und Fortschritt
+
+Stand: 28.11.2026
+
+Die Prüfung bearbeitet pro Stapel bis zu 500 Nachrichten und bis zu 32 KI-Kandidaten. Bis zu vier geeignete Mails werden in einer KI-Anfrage geprüft; das gemeinsame Textbudget beträgt 16.000 Zeichen, je Mail höchstens 12.000. Jede Antwort muss eine eindeutige ID und einen Beleg aus genau dieser Mail enthalten. Unvollständige Zuordnungen brechen den Stapel ab, ohne daraus Mails zu verschieben. Rechnungen, persönliche Antworten, wichtige Markierungen, Anhänge sowie die eingestellten Code- und Paketnummer-Ausnahmen bleiben geschützt.
+
+Ist für keine mögliche Werbe-/Newsletterkategorie eine Verschiebung erlaubt oder die Wartezeit noch nicht erreicht, entfällt die KI-Anfrage. Gutscheine und Zustellmails werden weiterhin gesondert geprüft. Die KI wird weiterhin seriell mit der Dokumentenprüfung verwendet, um das lokale Modell nicht durch Parallelaufrufe zu überlasten.
+
+Bei aktivierter Automatik und verbleibendem Rückstand startet der nächste erfolgreiche Stapel nach fünf Sekunden. Nach Fehlern bleibt der reguläre Zwei-Minuten-Takt bestehen. KI-Fehler werden nach zehn Minuten erneut geprüft. Es wird nichts endgültig gelöscht.
+
+Die Oberfläche zeigt das Einlesen des Posteingangs, anschließend den Anteil bereits geprüfter oder geschützter Mails, offene Mails, die Zahlen des aktuellen Stapels, den letzten gespeicherten Stand und Wartezeiten auf Dokumentenprüfungen. Der Fortschritt bezieht sich auf den jeweiligen Posteingangs-Schnappschuss und kann sich bei neuen Mails oder der täglichen Wiederprüfung verändern; es ist keine Zeitprognose.
+
+Fortschritt wird kontobezogen in settings gespeichert. Erfolgreiche Verschiebungen werden mit Gmail-Nachrichten-ID, Kategorie und Zeitpunkt in mail_rule_moves gezählt. Der Gesamtzähler bleibt nach Neustarts und Regeländerungen erhalten und beginnt mit Einführung dieser Funktion; frühere Verschiebungen werden nicht nachträglich geschätzt. Bei einem Absturz zwischen Gmail-Verschiebung und Datenbankschreibvorgang kann der Zähler zu niedrig sein.
+
+Validierung: Regressionstests prüfen Einzelbelege im Stapel, eindeutige Antwort-IDs, Aufbewahrung und Schutzangaben, Fortsetzung großer Rückstände, Neustartbeständigkeit der Zahlen sowie die Anzeige des Fortschritts.

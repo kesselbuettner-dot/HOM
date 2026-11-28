@@ -246,7 +246,7 @@ function settingsPage(){
   '<div class="review-automation-row"><div><strong>Posteingang aufräumen</strong>'+
   '<div class="muted tiny">Werbung und Newsletter ungelesen in die Werbeablage verschieben. Eindeutige Paketmeldungen bekannter Versender unter HOM-Paketstatus ablegen.</div></div>'+
   '<button type="button" id="mailInboxCleanup" class="btn secondary" data-mail-triage="inbox" aria-pressed="false" disabled>Status wird geladen</button></div>'+
-  '<p id="mailTriageStatus" class="muted tiny" role="status"></p><ul id="mailTriageCandidates"></ul></section>';
+  '<progress id="mailRuleProgress" max="100" value="0" aria-label="Fortschritt der Gmail-Prüfung" hidden style="width:100%"></progress><p id="mailTriageStatus" class="muted tiny" role="status"></p><ul id="mailTriageCandidates"></ul></section>';
 }
 function mailTriageStatus(state){
   if (!state.ready) return 'Mailprüfung noch nicht eingerichtet.';
@@ -264,8 +264,17 @@ function mailTriageStatus(state){
   if(state.mailRules?.rules.enabled){
     const rules=state.mailRules;
     const progress=rules.progress;
-    return [state.running?'Prüfung läuft.':'Prüfung bereit.',progress?
-      progress.stage+' · '+progress.checked+' geprüft · '+progress.moved+' verschoben · '+progress.remaining+' weitere offen.':null,
+    const total=progress?.total||0;
+    const processed=Math.min(total,progress?.processed||0);
+    const percent=total?Math.floor(processed*100/total):0;
+    return [state.running?'Prüfung läuft.':state.automatic?'Automatische Prüfung aktiv.':'Automatische Prüfung pausiert.',progress?
+      progress.stage+' · '+(progress.scanned<total?'Posteingang wird gelesen: '+progress.scanned+' von '+total:
+      processed+' von '+total+' Mails berücksichtigt ('+percent+' %) · '+progress.remaining+' noch offen')+
+      ' · In diesem Stapel: '+progress.checked+' geprüft, '+progress.moved+' verschoben.':null,
+      'Insgesamt '+(rules.totals?.moved||0)+' Mails nach diesen Regeln in den Papierkorb verschoben (seit Einführung der Zählung).',
+      progress?.updatedAt?'Stand: '+new Date(progress.updatedAt).toLocaleString('de-DE')+'.':null,
+      'Berücksichtigt umfasst auch bereits geprüfte und geschützte Mails. Die Prüfung läuft in Stapeln; KI und Dokumentenprüfung teilen sich die Rechenleistung.',
+      state.running&&rules.ai?.active?.kind==='document'?'Die Mail-KI wartet auf die laufende Dokumentenprüfung.':null,
       rules.lastError,state.lastError].filter(Boolean).join(' ');
   }
   return [state.running?'Prüfung läuft.':null,summary,queue,fast,coupons,archive,delivery,inbox,state.lastError].filter(Boolean).join(' ');
@@ -274,6 +283,12 @@ function renderMailTriage(state,status){
   if (!status.isConnected) return;
   status.textContent=mailTriageStatus(state);
   renderMailRules(state);
+  const bar=$('mailRuleProgress'),progress=state.mailRules?.progress;
+  if(bar){
+    bar.hidden=!state.mailRules?.rules.enabled||!progress?.total;
+    bar.value=progress?.total?Math.min(100,100*(progress.scanned<progress.total?progress.scanned:progress.processed)/progress.total):0;
+    bar.setAttribute('aria-label',progress?.scanned<progress?.total?'Posteingang einlesen':'Gmail-Prüfung: bereits geprüft oder geschützt');
+  }
   const button=$('mailInboxCleanup');
   button.disabled=!state.inboxCleanupAvailable;
   button.setAttribute('aria-pressed',String(state.inboxCleanup));
@@ -291,7 +306,8 @@ async function loadMailTriage(){
 }
 function renderMailRules(state){
   const editor=$('mailRulesEditor');
-  if(!editor||editor.dataset.loaded||!state.mailRules)return;
+  if(!editor||!state.mailRules)return;
+  if(editor.dataset.loaded){renderMailSuggestions(state);return;}
   const policy=state.mailRules.rules;
   const names={advertising:'Werbung',newsletter:'Newsletter',delivery:'Zustellung',coupon:'Gutscheine'};
   editor.innerHTML='<h3>Was soll mit meinen Mails passieren?</h3><label><input type="checkbox" id="mailRulesEnabled" '+(policy.enabled?'checked':'')+'> Diese Mailregeln aktivieren</label>'+
@@ -309,9 +325,13 @@ function renderMailRules(state){
     '<p class="muted tiny">Bei „Behalten“ bleiben die Angaben in der Originalmail verfügbar. Eigene Regeln steuern die Prüfung des Posteingangs und ersetzen dabei die bisherige automatische Ablage.</p>'+
     '<div id="mailRuleSuggestions"></div>';
   editor.dataset.loaded='1';
+  renderMailSuggestions(state);
+}
+function renderMailSuggestions(state){
+  const names={advertising:'Werbung',newsletter:'Newsletter',delivery:'Zustellung',coupon:'Gutscheine'};
   $('mailRuleSuggestions').innerHTML=state.mailRules.suggestions.length?'<h4>Häufige KI-Schlagwörter</h4>'+
     state.mailRules.suggestions.map(item=>'<button type="button" class="btn secondary small" data-mail-suggestion="'+E(item.keyword)+'" data-category="'+item.category+'">'+
-      E(names[item.category]+' · '+item.keyword+' ('+item.count+' Mails)')+'</button>').join(' '):'';
+      E(names[item.category]+' · '+item.keyword+' ('+item.occurrences+' Mails)')+'</button>').join(' '):'';
 }
 function selectedMailRules(){
   return {enabled:$('mailRulesEnabled').checked,categories:Object.fromEntries(

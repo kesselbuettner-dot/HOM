@@ -33,16 +33,21 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
   const key='mail_rules_'+account;
   const saved=db.prepare('SELECT value FROM settings WHERE key=?').get(key);
   let rules=saved?validateRules(JSON.parse(saved.value)):defaults();
-  let progress=null,lastError=null;
+  const progressKey='mail_rules_progress_'+account;
+  const previous=db.prepare('SELECT value FROM settings WHERE key=?').get(progressKey);
+  let progress=previous?JSON.parse(previous.value):null,lastError=null;
+  if(progress)progress.stage='Letzter gespeicherter Stand';
   db.exec('CREATE TABLE IF NOT EXISTS mail_rule_checks(account TEXT NOT NULL,message_id TEXT NOT NULL,checked_at INTEGER NOT NULL,category TEXT,PRIMARY KEY(account,message_id));'+
     'CREATE TABLE IF NOT EXISTS mail_rule_suggestions(account TEXT NOT NULL,message_id TEXT NOT NULL,category TEXT NOT NULL,keyword TEXT NOT NULL,PRIMARY KEY(account,message_id,category,keyword));');
+  db.exec('CREATE TABLE IF NOT EXISTS mail_rule_moves(account TEXT NOT NULL,message_id TEXT NOT NULL,moved_at INTEGER NOT NULL,category TEXT NOT NULL,PRIMARY KEY(account,message_id))');
+  function persist(){db.prepare('INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(progressKey,JSON.stringify(progress));}
   const checked=db.prepare('SELECT checked_at FROM mail_rule_checks WHERE account=? AND message_id=?');
   const remember=db.prepare('INSERT INTO mail_rule_checks VALUES(?,?,?,?) ON CONFLICT(account,message_id) DO UPDATE SET checked_at=excluded.checked_at,category=excluded.category');
   const saveSuggestion=db.prepare('INSERT OR IGNORE INTO mail_rule_suggestions VALUES(?,?,?,?)');
   const isProtected=message=>protectedCorrespondence(message)||['\\Flagged','\\Answered','\\Draft','\\Deleted'].some(flag=>message.flags?.has(flag))||
     message.labels?.has('\\Important')||message.labels?.has('Paperless-importiert');
   function status(){
-    return {rules,progress,lastError,suggestions:db.prepare(
+    return {rules,progress,lastError,totals:db.prepare('SELECT COUNT(*) AS moved FROM mail_rule_moves WHERE account=?').get(account),suggestions:db.prepare(
       'SELECT category,keyword,COUNT(*) AS occurrences FROM mail_rule_suggestions WHERE account=? GROUP BY category,keyword HAVING COUNT(*)>=3 ORDER BY occurrences DESC,keyword LIMIT 8'
     ).all(account)};
   }
@@ -54,94 +59,110 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
     return status();
   }
   async function sync(client,mailboxes,garlic){
-    const snapshot=JSON.stringify(rules);
-    const policy=JSON.parse(snapshot);
+    const snapshot=JSON.stringify(rules),policy=JSON.parse(snapshot);
     const trash=mailboxes.find(box=>box.specialUse==='\\Trash')?.path;
     if(!trash||!client.capabilities.has('MOVE'))throw new Error('Gmail-Papierkorb ist nicht verfügbar.');
     const lock=await client.getMailboxLock('INBOX');
-    progress={stage:'Posteingang lesen',checked:0,moved:0,remaining:0};
+    progress={stage:'Posteingang lesen',checked:0,moved:0,remaining:0,total:0,scanned:0,processed:0,startedAt:clock(),updatedAt:clock(),finishedAt:null};
     lastError=null;
+    const checkpoint=()=>{progress.updatedAt=clock();persist();};
+    const retry=message=>remember.run(account,message.emailId,clock()-DAY+600000,null);
+    const trackingNumber=full=>/\b(?:sendungsnummer|paketnummer|tracking(?:nummer| number| code)?|shipment number)\s*[:#]?\s*[A-Z0-9-]{6,40}\b/i.test(full);
+    const candidates=[];
+    async function finish(item,category){
+      if(JSON.stringify(rules)!==snapshot)return;
+      const {message,coupon,full}=item;
+
+      if(category){
+        const rule=policy.categories[category],received=+new Date(message.internalDate);
+        if(rule.action==='trash'&&!(rule.keepCodes&&coupon&&!couponExpired(coupon.expires,clock()))&&
+          !(rule.keepTracking&&trackingNumber(full))&&message.internalDate&&Number.isFinite(received)&&clock()-received>=rule.days*DAY){
+          const latest=await client.fetchOne(message.uid,meta,uid);
+          if(latest&&latest.emailId===message.emailId&&!isProtected(latest)&&
+            JSON.stringify(latest.envelope)===JSON.stringify(message.envelope)&&JSON.stringify(rules)===snapshot){
+            if(!await client.messageMove(message.uid,trash,uid))throw new Error('Mail konnte nicht in den Papierkorb verschoben werden.');
+            db.prepare('INSERT OR IGNORE INTO mail_rule_moves VALUES(?,?,?,?)').run(account,message.emailId,clock(),category);
+            progress.moved++;
+          }
+        }
+      }
+      remember.run(account,message.emailId,clock(),category);
+      progress.checked++;progress.processed++;progress.remaining--;
+      checkpoint();
+    }
+    async function flush(){
+      if(!candidates.length)return;
+      progress.stage='KI prüft '+candidates.length+' Mails';checkpoint();
+      const inputs=candidates.map(item=>({subject:String(item.mail.subject||'').slice(0,400),text:item.text.slice(0,12000),mailingList:true,rules:policy.categories}));
+      let results;
+      try{
+        results=garlic.classifyMails?await garlic.classifyMails(inputs):await Promise.all(inputs.map(input=>garlic.classifyMail(input)));
+      }catch(error){for(const item of candidates)retry(item.message);throw error;}
+      for(let index=0;index<candidates.length;index++){
+        const item=candidates[index],result=results[index],evidence=normalize(result?.evidence);
+        let category=null;
+        if(['advertising','newsletter'].includes(result?.kind)&&evidence.length>=10&&evidence.length<=350&&normalize(item.text).includes(evidence)){
+          category=result.kind;
+          for(const word of (Array.isArray(result.keywords)?result.keywords:[]).slice(0,3)){
+            if(typeof word==='string'&&/^[\p{L} -]{3,32}$/u.test(word)&&normalize(item.text).includes(normalize(word)))
+              saveSuggestion.run(account,item.message.emailId,category,normalize(word).trim());
+          }
+        }
+        await finish(item,category);
+      }
+      candidates.length=0;
+    }
     try{
       const ids=await client.search({all:true},uid);
-      const promotions=new Set(await client.search({gmraw:'category:promotions'},uid));
-      const pending=[];
+      progress.total=ids.length;checkpoint();
+      const promotions=new Set(await client.search({gmraw:'category:promotions'},uid)),pending=[];
       for(let offset=0;offset<ids.length;offset+=500){
         const messages=await client.fetchAll(ids.slice(offset,offset+500),meta,uid);
         for(const message of messages){
-          if(!message.emailId)continue;
+          progress.scanned++;
+          if(!message.emailId){progress.processed++;continue;}
           const checkedAt=checked.get(account,message.emailId)?.checked_at||0;
-          if(checkedAt&&clock()-checkedAt<DAY)continue;
-          if(isProtected(message)||message.size>512*1024){
-            remember.run(account,message.emailId,clock(),null);
-            continue;
-          }
+          if(checkedAt&&clock()-checkedAt<DAY){progress.processed++;continue;}
+          if(isProtected(message)||message.size>512*1024){remember.run(account,message.emailId,clock(),null);progress.processed++;continue;}
           pending.push({message,checkedAt});
         }
-        progress.remaining=pending.length;
+        progress.remaining=pending.length;checkpoint();
       }
       pending.sort((a,b)=>a.checkedAt-b.checkedAt||Number(promotions.has(b.message.uid))-Number(promotions.has(a.message.uid))||b.message.uid-a.message.uid);
-      let classifications=0;
+      let inspected=0,classifications=0;
       for(const {message} of pending){
-          if(progress.checked>=120||classifications>=8)break;
-          progress.checked++;
-          progress.remaining--;
-          progress.stage='Nachrichteninhalt lesen';
-          const raw=await client.fetchOne(message.uid,{source:true},uid);
-          if(!raw?.source||raw.emailId!==message.emailId||raw.source.length>512*1024){
-            remember.run(account,message.emailId,clock()-DAY+600000,null);
-            continue;
-          }
-          const mail=await parse(raw.source);
-          const text=String(mail.text||'');
-          const full=String(mail.subject||'')+'\n'+text;
-          if(text.length<20||mail.inReplyTo||mail.references?.length||protectedContent.test(full)||
-            mail.attachments?.some(file=>!(file.contentDisposition==='inline'&&file.contentId&&/^image\//i.test(file.contentType||'')))){
-            remember.run(account,message.emailId,clock(),null);continue;
-          }
-          const coupon=findCoupon(mail.subject,text);
-          let category=coupon?'coupon':deliveryNotice(message)?'delivery':null;
-          if(!category){
-            const bulk=mail.headers?.has('list-unsubscribe')||mail.headers?.has('list-id')||
-              /\b(bulk|list)\b/i.test(String(mail.headers?.get('precedence')||''));
-            if(!bulk&&!promotions.has(message.uid)){remember.run(account,message.emailId,clock(),null);continue;}
-            progress.stage='KI prüft Inhalt';
-            classifications++;
-            let result;
-            try{
-              result=await garlic.classifyMail({subject:String(mail.subject||'').slice(0,400),text:text.slice(0,12000),
-                mailingList:true,rules:policy.categories});
-            }catch(error){
-              remember.run(account,message.emailId,clock()-DAY+600000,null);
-              throw error;
-            }
-            const evidence=normalize(result?.evidence);
-            if(['advertising','newsletter'].includes(result?.kind)&&evidence.length>=10&&evidence.length<=350&&normalize(text).includes(evidence)){
-              category=result.kind;
-              for(const word of (Array.isArray(result.keywords)?result.keywords:[]).slice(0,3)){
-                if(typeof word==='string'&&/^[\p{L} -]{3,32}$/u.test(word)&&normalize(text).includes(normalize(word)))
-                  saveSuggestion.run(account,message.emailId,category,normalize(word).trim());
-              }
-            }
-          }
-          remember.run(account,message.emailId,clock(),category);
-          if(!category)continue;
-          const rule=policy.categories[category];
-          const tracking=/\b(?:sendungsnummer|paketnummer|tracking(?:nummer| number| code)?|shipment number)\s*[:#]?\s*[A-Z0-9-]{6,40}\b/i.test(full);
-          const received=+new Date(message.internalDate);
-          if(rule.action!=='trash'||rule.keepCodes&&coupon&&!couponExpired(coupon.expires,clock())||rule.keepTracking&&tracking||
-            !message.internalDate||!Number.isFinite(received)||clock()-received<rule.days*DAY)continue;
-          const latest=await client.fetchOne(message.uid,meta,uid);
-          if(!latest||latest.emailId!==message.emailId||isProtected(latest)||
-            JSON.stringify(latest.envelope)!==JSON.stringify(message.envelope)||JSON.stringify(rules)!==snapshot)continue;
-          if(!await client.messageMove(message.uid,trash,uid))throw new Error('Mail konnte nicht in den Papierkorb verschoben werden.');
-          progress.moved++;
+        if(inspected>=500||classifications>=32)break;
+        if(JSON.stringify(rules)!==snapshot)break;
+        inspected++;progress.stage='Nachrichteninhalt lesen';
+        const raw=await client.fetchOne(message.uid,{source:true},uid);
+        if(!raw?.source||raw.emailId!==message.emailId||raw.source.length>512*1024){retry(message);continue;}
+        const mail=await parse(raw.source),text=String(mail.text||''),full=String(mail.subject||'')+'\n'+text;
+        const coupon=findCoupon(mail.subject,text),item={message,mail,text,full,coupon};
+        if(text.length<20||mail.inReplyTo||mail.references?.length||protectedContent.test(full)||
+          mail.attachments?.some(file=>!(file.contentDisposition==='inline'&&file.contentId&&/^image\//i.test(file.contentType||'')))){
+          await finish(item,null);continue;
+        }
+        const category=coupon?'coupon':deliveryNotice(message)?'delivery':null;
+        if(category){await finish(item,category);continue;}
+        const bulk=mail.headers?.has('list-unsubscribe')||mail.headers?.has('list-id')||/\b(bulk|list)\b/i.test(String(mail.headers?.get('precedence')||''));
+        const actionable=['advertising','newsletter'].some(key=>{
+          const rule=policy.categories[key],received=+new Date(message.internalDate);
+          return rule.action==='trash'&&message.internalDate&&Number.isFinite(received)&&clock()-received>=rule.days*DAY&&!(rule.keepTracking&&trackingNumber(full));
+        });
+        if((!bulk&&!promotions.has(message.uid))||!actionable){await finish(item,null);continue;}
+        if(candidates.reduce((sum,item)=>sum+Math.min(item.text.length,12000),0)+Math.min(text.length,12000)>16000)await flush();
+        candidates.push(item);classifications++;
+        if(candidates.length>=4)await flush();
       }
-      progress.stage='Durchlauf abgeschlossen';
+      await flush();
+      progress.stage=progress.remaining?'Stapel abgeschlossen – Prüfung wird fortgesetzt':'Posteingang vollständig geprüft';
+      progress.finishedAt=clock();
     }catch(error){
       lastError=error.code==='garlic_timeout'?'Die KI-Prüfung hat das Zeitlimit überschritten. Der nächste Durchlauf versucht es erneut.':
         error.code==='garlic_unreachable'?'Die KI ist derzeit nicht erreichbar.':'Mailprüfung fehlgeschlagen. Verbindung und KI-Status prüfen.';
+      progress.stage='Prüfung unterbrochen';
       throw error;
-    }finally{lock.release();}
+    }finally{try{checkpoint();}finally{lock.release();}}
   }
   return {status,save,sync};
 }

@@ -86,7 +86,7 @@ function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,p
   const mailRules=createMailRules({db,account,clock,protectedCorrespondence,
     parse:source=>(parse||require('mailparser').simpleParser)(source,{skipTextLinks:true,skipImageLinks:true})});
   const ready=garlic.ready&&Boolean(user&&secretFile);
-  let running=null,timer=null,lastError=null,lastRun=null;
+  let running=null,timer=null,backlogTimer=null,lastError=null,lastRun=null;
   let inboxValidity=null;
   let seenPromotions=null,fastMoved=0;
   const checkedUids=new Set();
@@ -359,11 +359,17 @@ function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,p
       } catch (error) {
         lastError=error?.classificationCode
           ?classificationErrors.get(error.classificationCode)||'Qwen konnte eine Gmail-Nachricht nicht klassifizieren.'
-          :stage;
+          :mailRules.status().lastError||stage;
       } finally {
         if (client) client.close();
         lastRun=new Date(clock()).toISOString();
         running=null;
+        const ruleState=mailRules.status();
+        if(timer&&automatic&&!lastError&&ruleState.rules.enabled&&ruleState.progress?.remaining>0){
+          clearTimeout(backlogTimer);
+          backlogTimer=setTimeout(()=>{backlogTimer=null;if(automatic)sync();},5000);
+          backlogTimer.unref();
+        }
       }
     })();
     return running;
@@ -375,7 +381,7 @@ function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,p
     const candidates=mode==='preview'?db.prepare("SELECT p.subject FROM mail_triage_preview p JOIN mail_triage t "+
       "ON t.account=p.account AND t.message_id=p.message_id WHERE p.account=? AND t.state='candidate' ORDER BY t.changed_at DESC LIMIT 10")
       .all(account).map(row=>row.subject):[];
-    return {mailRules:mailRules.status(),mode:activated?mode:'off',ready,automatic,running:Boolean(running),lastRun,lastError,counts,candidates,folder:QUARANTINE,
+    return {mailRules:{...mailRules.status(),ai:garlic.activity?.()??null},mode:activated?mode:'off',ready,automatic,running:Boolean(running),lastRun,lastError,counts,candidates,folder:QUARANTINE,
       inboxPromotions:seenPromotions,fastMoved,inboxCleanup:mode==='quarantine'&&inboxCleanup,
       inboxCleanupAvailable:mode==='quarantine'&&ready,deliveryInbox:deliveryCleanup?.inboxStatus()??null,
       couponLabel:includeCoupons&&mode==='quarantine'?COUPON:null,archiveCleanup:archiveCleanup?.status()??null,
@@ -389,7 +395,7 @@ function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,p
     sync();
   }
 
-  function stop(){clearInterval(timer);timer=null;}
+  function stop(){clearInterval(timer);clearTimeout(backlogTimer);timer=null;backlogTimer=null;}
   function setAutomatic(value,persist){
     if (value&&!ready) throw Object.assign(new Error('Gmail und Garlic müssen zuerst eingerichtet sein.'),{status:503});
     if (value===automatic) return;

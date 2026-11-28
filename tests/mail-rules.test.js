@@ -56,22 +56,25 @@ test('Inhaltsprüfung, Aufbewahrung, Schutzangaben und bestätigte KI-Schlagwör
   assert.equal(messages[2].flags.has('\\Seen'),true);
   assert.equal(service.status().suggestions.length,1);
   assert.equal(service.status().suggestions[0].keyword,'sommeraktion');
-  assert.equal(service.status().suggestions[0].occurrences,4);
+  assert.equal(service.status().suggestions[0].occurrences,3);
   assert.equal(policy.categories.advertising.keywords.length,0);
   fail=true;service.save(policy);moved.length=0;
   await assert.rejects(service.sync(client,boxes,garlic),{code:'garlic_timeout'});
   assert.match(service.status().lastError,/Zeitlimit/);
   assert.deepEqual(moved,[]);
   const before=classified;
+  await service.sync(client,boxes,garlic);
+  assert.equal(classified,before);
+  now+=600001;
   await assert.rejects(service.sync(client,boxes,garlic));
-  assert.equal(classified,before+1);
+  assert.ok(classified>before);
   db.close();
 });
 
 test('Großer Rückstau erreicht ungeprüfte Mails vor wiederholten Prüfungen',async()=>{
  const db=new DatabaseSync(':memory:');
  const now=Date.now();
- const messages=Array.from({length:130},(_,i)=>({uid:i+1,emailId:String(i+1),size:100,flags:new Set(),labels:new Set()}));
+ const messages=Array.from({length:510},(_,i)=>({uid:i+1,emailId:String(i+1),size:100,flags:new Set(),labels:new Set()}));
  const read=[];
  const service=createMailRules({db,account:'backlog',clock:()=>now,protectedCorrespondence:()=>false,
    parse:async()=>({subject:'Information',text:'Allgemeine Nachricht ohne individuellen Werbeinhalt.',headers:new Map(),attachments:[]})});
@@ -83,13 +86,29 @@ test('Großer Rückstau erreicht ungeprüfte Mails vor wiederholten Prüfungen',
  const boxes=[{specialUse:'\\Trash',path:'Trash'}];
  const garlic={classifyMail(){throw new Error('Keine KI für gewöhnliche Nachricht nötig.');}};
  await service.sync(client,boxes,garlic);
- assert.equal(service.status().progress.checked,120);
+ assert.equal(service.status().progress.checked,500);
  assert.equal(service.status().progress.remaining,10);
  await service.sync(client,boxes,garlic);
  assert.equal(service.status().progress.checked,10);
  assert.equal(service.status().progress.remaining,0);
- assert.equal(new Set(read).size,130);
+ assert.equal(new Set(read).size,510);
  db.close();
 });
 
 
+
+test('KI-Stapel ordnen Belege einzeln zu und speichern Verschiebungen und Fortschritt dauerhaft',async()=>{
+ const db=new DatabaseSync(':memory:');
+ const now=Date.now(),offer='Unsere Sonderangebote sind diese Woche besonders günstig.';
+ const messages=Array.from({length:8},(_,i)=>({uid:i+1,emailId:String(i+1),size:100,flags:new Set(),labels:new Set(),internalDate:new Date(now-40*86400000),envelope:{subject:'Angebote'}}));
+ const options={db,account:'batch',clock:()=>now,protectedCorrespondence:()=>false,parse:async()=>({subject:'Angebote',text:offer,headers:new Map([['list-id','fixture']]),attachments:[]})};
+ const service=createMailRules(options),policy=defaults();policy.enabled=true;policy.categories.advertising.action='trash';service.save(policy);
+ const moved=[],batches=[];
+ const client={capabilities:new Set(['MOVE']),async getMailboxLock(){return {release(){}};},async search(q){return q.gmraw?[]:messages.map(m=>m.uid);},async fetchAll(ids){return messages.filter(m=>ids.includes(m.uid));},async fetchOne(id,q){return {...messages[id-1],...(q.source?{source:Buffer.from('fixture')}:{})};},async messageMove(id){moved.push(id);return true;}};
+ await service.sync(client,[{specialUse:'\\Trash',path:'Trash'}],{async classifyMails(inputs){batches.push(inputs.length);return inputs.map((_,i)=>({kind:'advertising',evidence:i===0?'Erfundener Beleg, der nicht im Text vorkommt.':offer}));}});
+ assert.deepEqual(batches,[4,4]);assert.equal(moved.length,6);
+ const restored=createMailRules(options).status();
+ assert.equal(restored.totals.moved,6);assert.equal(restored.progress.remaining,0);assert.equal(restored.progress.total,8);assert.equal(restored.progress.processed,8);assert.equal(restored.progress.checked,8);
+ service.save(policy);assert.equal(service.status().totals.moved,6);
+ db.close();
+});
