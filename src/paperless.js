@@ -169,6 +169,30 @@ function createClient(config=process.env,send=globalThis.fetch){
     return Boolean(workflowScope()&&(readableWorkflow||tags.includes(release[0])&&tags.includes(workflowTag[0]))&&
       Number.isSafeInteger(Number(doc?.id))&&Number(doc.id)>0);
   }
+  async function* pages(path,params){
+    for(let page=1;;page++){
+      const result=await json(path,{...params,ordering:'id',page_size:100,page});
+      if(!Array.isArray(result?.results)||!(result.next===null||typeof result.next==='string'))
+        throw error('Unerwartete Liste aus dem Dokumentenarchiv.',502);
+      yield* result.results;
+      if(!result.next)return;
+    }
+  }
+  async function memberDocumentIds(username){
+    if(!workflowScope())throw error('Paperless-Posteingang noch nicht eingerichtet.',503);
+    const tagIds=new Set();
+    for await(const tag of pages('/api/tags/',{fields:'id,name',name__iexact:username})){
+      if(typeof tag.name==='string'&&tag.name.toLowerCase()===username.toLowerCase()&&Number.isSafeInteger(tag.id)&&tag.id>0)
+        tagIds.add(tag.id);
+    }
+    if(tagIds.size!==1)return [];
+    const [tagId]=tagIds;
+    const ids=[];
+    for await(const doc of pages('/api/documents/',{fields:'id,tags',tags__id__all:tagId})){
+      if(workflowAllowed(doc)&&Array.isArray(doc.tags)&&doc.tags.includes(tagId))ids.push(Number(doc.id));
+    }
+    return ids;
+  }
   async function workflowPage(page,newestFirst=false){
     if(!workflowScope())throw error('Paperless-Posteingang noch nicht eingerichtet.',503);
     const answer=await json('/api/documents/',{
@@ -255,6 +279,6 @@ function createClient(config=process.env,send=globalThis.fetch){
       return {...doc,naming_note:'Paperless konnte die Titeländerung nicht bestätigen ('+err.message+')'};
     }
   }
-  return {status,fingerprint,search,document,preview,privateProbe,workflowScope,workflowPage,workflowDocument,workflowPreview,readableWorkflow,applyInvoiceMetadata,applyDocumentTitle};
+  return {status,fingerprint,search,document,preview,privateProbe,workflowScope,workflowPage,workflowDocument,workflowPreview,memberDocumentIds,readableWorkflow,applyInvoiceMetadata,applyDocumentTitle};
 }
 module.exports={createClient,positiveId,PRIVATE_HOST};

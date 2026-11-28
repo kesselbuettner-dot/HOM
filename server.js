@@ -298,6 +298,10 @@ async function handle(req,res){
        }
        fail('Methode nicht erlaubt.',405);
      }
+     if (p==='/api/my-tasks'&&req.method==='GET') {
+       if (!auth.enabled||user?.role!=='user') fail('Ein Mitgliedskonto ist erforderlich.',403);
+       return send(res,200,{tasks:await post.memberTasks(user.username)});
+     }
      if (p==='/api/post'||p.startsWith('/api/post/')) {
        if (user?.role!=='admin') fail('Nur Administratoren dürfen den Dokumentenposteingang öffnen.',403);
        if (req.method==='GET'&&p==='/api/post')

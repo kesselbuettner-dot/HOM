@@ -10,6 +10,7 @@ const methods={meter:'Nach Unterzählern',area:'Wohnfläche',persons:'Personen',
 const labels={dashboard:'Übersicht',households:'Haushalte',meters:'Zähler & Stände',tariffs:'Tarife',invoices:'Rechnungen',payments:'Abschläge',report:'Jahresabrechnung',forecast:'Kostenprognose',backup:'Datensicherung',users:'Benutzerverwaltung',settings:'Hauseinstellungen',profile:'Mein Konto',post:'Dokumente & Aufgaben'};
 const KindsOptions=Object.entries(kinds).map(([value,label])=>({value,label}));
 labels.ki='KI-Warteschlange';
+labels.myTasks='Meine Aufgaben';
 let db={households:[],meters:[],readings:[],tariffs:[],invoices:[],payments:[],standing_orders:[],provider_installments:[]},report=null;
 let account=null, houseTitle='Villa Kunterbunt', users=[];
 let view='dashboard', year=new Date().getFullYear(), modalType='', editingID=null, forecastResult=null, timer;
@@ -24,6 +25,7 @@ function updateHouseShell(){
   $('navUsers').hidden=!isAdmin();
   $('navSettings').hidden=!isAdmin();
   $('navPost').hidden=!isAdmin();
+  $('navMyTasks').hidden=account?.role!=='user';
   refreshPostBadge();
   $('navKi').hidden=!isAdmin();
   document.title=houseTitle+' · Hauskosten-Manager';
@@ -183,9 +185,9 @@ function usersPage(){
   ]));
   return page('Benutzerverwaltung','Eigene Zugänge für die Familie. Alle aktiven Mitglieder dürfen die Hauskosten vollständig bearbeiten.')+
   '<div class="two-col"><section class="card"><div class="card-head"><h2 id="userFormTitle">Benutzer anlegen</h2></div>'+
-  '<form id="manageUserForm" class="admin-form">'+
-  '<input type="hidden" name="id" value="">'+
-  '<div class="field"><label for="newUsername">Benutzername</label><input id="newUsername" name="username" autocomplete="off" minlength="3" maxlength="32" pattern="[a-zA-Z0-9._-]+" required></div>'+
+  '<form id="manageUserForm" method="post" class="admin-form">'+
+  '<input type="hidden" name="managed_user_id" value="">'+
+  '<div class="field"><label for="newUsername">Benutzername</label><input id="newUsername" name="username" autocomplete="off" minlength="3" maxlength="32" pattern="(?:[a-zA-Z0-9._]|-)+" required><div class="help">Mitglieder sehen Aufgaben zu Dokumenten mit ihrem Benutzernamen als Paperless-Tag. Groß- und Kleinschreibung spielen dabei keine Rolle.</div></div>'+
   '<div class="field"><label for="newDisplayName">Anzeigename</label><input id="newDisplayName" name="display_name" maxlength="80" required></div>'+
   '<div class="field"><label for="newUserRole">Berechtigung</label><select id="newUserRole" name="role"><option value="user">Mitglied (alle Hausdaten bearbeiten)</option><option value="admin">Administrator (zusätzlich Nutzer & Einstellungen)</option></select></div>'+
   '<div class="field"><label for="newUserActive">Status</label><select id="newUserActive" name="active"><option value="true">Aktiv</option><option value="false">Deaktiviert</option></select></div>'+
@@ -290,7 +292,7 @@ function editUser(id){
   const u=users.find(x=>x.id===id);
   if(!u)return;
   const form=$('manageUserForm');
-  form.elements.id.value=String(u.id);
+  form.elements.managed_user_id.value=String(u.id);
   form.elements.username.value=u.username;
   form.elements.username.readOnly=true;
   form.elements.display_name.value=u.display_name;
@@ -306,14 +308,14 @@ function newUserForm(){
   const form=$('manageUserForm');
   if(!form)return;
   form.reset();
-  form.elements.id.value='';
+  form.elements.managed_user_id.value='';
   form.elements.username.readOnly=false;
   form.elements.password.required=true;
   $('userFormTitle').textContent='Benutzer anlegen';
   $('saveUserButton').textContent='Benutzer anlegen';
 }
 async function saveManagedUser(form){
-  const fd=new FormData(form),editId=fd.get('id');
+  const fd=new FormData(form),editId=fd.get('managed_user_id');
   const data={username:fd.get('username'),display_name:fd.get('display_name'),role:fd.get('role'),active:fd.get('active')==='true'};
   const password=fd.get('password');
   if(password)data.password=password;
@@ -338,6 +340,7 @@ async function submitOwnPassword(form){
 function render(){
   if(view==='post'){renderPost();return;}
   closePost();
+  if(view==='myTasks'&&account?.role==='user'){renderMemberTasks();return;}
   if(view==='ki'&&isAdmin()){renderKiQueue();return;}
   root.innerHTML=({dashboard,households,meters,tariffs,invoices,payments,report:reportPage,forecast:forecastPage,backup:backupPage,users:usersPage,settings:settingsPage,profile:profilePage}[view]||dashboard)();
   if(view==='settings'&&isAdmin()){loadReviewAutomation();loadMailTriage();}
@@ -617,13 +620,14 @@ function register(){
  });
  document.addEventListener('submit',async event=>{
    const form=event.target;
-   if(!['manageUserForm','houseSettingsForm','changePasswordForm','paperlessSearchForm','paperlessPrivacyForm'].includes(form.id))return;
+   const formId=form.getAttribute('id');
+   if(!['manageUserForm','houseSettingsForm','changePasswordForm','paperlessSearchForm','paperlessPrivacyForm'].includes(formId))return;
    event.preventDefault();
    try{
-     if(form.id==='paperlessSearchForm')await loadPaperlessResults();
-     else if(form.id==='paperlessPrivacyForm')await verifyPaperlessPermissions(form);
-     else if(form.id==='manageUserForm')await saveManagedUser(form);
-     else if(form.id==='houseSettingsForm')await submitHouseSettings(form);
+     if(formId==='paperlessSearchForm')await loadPaperlessResults();
+     else if(formId==='paperlessPrivacyForm')await verifyPaperlessPermissions(form);
+     else if(formId==='manageUserForm')await saveManagedUser(form);
+     else if(formId==='houseSettingsForm')await submitHouseSettings(form);
      else await submitOwnPassword(form);
    }catch(error){notify(error.message,true);}
  });

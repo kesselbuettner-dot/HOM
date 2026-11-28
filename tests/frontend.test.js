@@ -10,6 +10,25 @@ function pageRender(){
 test('Dashboard und Jahresabrechnung erzeugen die erwarteten HTML-Ansichten',()=>{
  const ctx=pageRender();const dashboard=vm.runInContext('dashboard()',ctx);const report=vm.runInContext('reportPage()',ctx);assert.match(dashboard,/Alles im Blick/);assert.match(dashboard,/EG/);assert.match(report,/Jahresabrechnung/);assert.match(report,/\bPDF\b/);assert.match(report,/Excel/);
 });
+test('Benutzerformular sendet neue und bearbeitete Konten über die API',async()=>{
+ const ctx=pageRender(),listeners={},calls=[];
+ ctx.document={getElementById:()=>({add(){},addEventListener(){}}),addEventListener:(type,fn)=>{listeners[type]=fn;}};
+ ctx.Option=class {};
+ ctx.FormData=class {constructor(form){this.values=form.values;}get(name){return this.values[name];}};
+ ctx.api=async(url,options)=>calls.push({url,method:options.method});
+ vm.runInContext("notify=()=>{};refresh=async()=>{};register();account={role:'admin'}",ctx);
+ const html=vm.runInContext('usersPage()',ctx);
+ assert.match(html,/<form id="manageUserForm" method="post"/);
+ assert.doesNotMatch(html,/name="id"/);
+ for(const editId of ['', '7']){
+   let prevented=false;
+   const form={id:{},getAttribute:()=>'manageUserForm',values:{managed_user_id:editId,password:'Testpasswort',username:'testmitglied',role:'user'}};
+   await listeners.submit({target:form,preventDefault:()=>{prevented=true;}});
+   assert.equal(prevented,true);
+ }
+ assert.deepEqual(calls,[{url:'/api/users',method:'POST'},{url:'/api/users/7',method:'PATCH'}]);
+});
+
 test('Formulare für Rechnungen und Zähler lassen sich generieren',()=>{
  const ctx=pageRender();const invoice=vm.runInContext("modalFields('invoice')",ctx),meter=vm.runInContext("modalFields('meter')",ctx);assert.match(invoice,/PDF-Rechnung/);assert.match(invoice,/Umlageschlüssel/);assert.match(meter,/Zählerfaktor/);
 });

@@ -7,11 +7,32 @@ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'hom-users-'));
 process.env.HAUSKOSTEN_DATA=dir;
 process.env.HOM_PASSWORD_HASH=bcrypt.hashSync('UrspruenglichesPasswort!123',4);
 process.env.HOST='127.0.0.1';
-const {server}=require('../server');
 
 test('Admin kann Accounts verwalten, Titel ändern; Mitglieder dürfen alle Hausdaten bearbeiten',async t=>{
+  const tags=[{id:31,name:'Familie1'},{id:32,name:'Familie12'},{id:33,name:'Familie2'}];
+  const documents=[{id:11,tags:[99,81,31]},{id:12,tags:[99,81,32]},{id:13,tags:[99,81,33]},
+    {id:14,tags:[99,31]},{id:15,tags:[99,81,31]}];
+  const upstream=require('node:http').createServer((req,res)=>{
+    const url=new URL(req.url,'http://localhost');
+    if(url.pathname==='/api/documents/100/'){res.writeHead(403);return res.end();}
+    res.setHeader('Content-Type','application/json');
+    if(url.pathname==='/api/tags/')return res.end(JSON.stringify({results:tags,next:null}));
+    if(url.pathname==='/api/documents/')return res.end(JSON.stringify(
+      url.searchParams.get('page')==='1'?{results:documents.slice(1),next:'?page=2'}:{results:documents.slice(0,1),next:null}
+    ));
+    res.writeHead(404);res.end();
+  });
+  await new Promise(resolve=>upstream.listen(0,'127.0.0.1',resolve));
+  t.after(()=>new Promise(resolve=>upstream.close(resolve)));
+  Object.assign(process.env,{HOM_PAPERLESS_URL:'http://127.0.0.1:'+upstream.address().port,HOM_PAPERLESS_TOKEN:'test',
+    HOM_PAPERLESS_RELEASE_TAG_ID:'99',HOM_POST_TAG_ID:'81',HOM_PAPERLESS_CATEGORY_TAG_IDS:'3',HOM_POST_ENABLED:'1',HOM_POST_SCOPE:'tagged'});
+  const {server}=require('../server');
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
-  t.after(async()=>{await new Promise(resolve=>server.close(resolve));fs.rmSync(dir,{recursive:true,force:true});});
+  t.after(async()=>{
+    await new Promise(resolve=>server.close(resolve));
+    require('../src/db').db.close();
+    fs.rmSync(dir,{recursive:true,force:true});
+  });
   const base='http://127.0.0.1:'+server.address().port;
   const origin='http://127.0.0.1:4317';
   const request=async(url,method='GET',data,cookie)=>{
@@ -54,6 +75,27 @@ test('Admin kann Accounts verwalten, Titel ändern; Mitglieder dürfen alle Haus
   const family=await login('FAMILIE1','EigenesFamilienPasswort!234');
   r=await request('/api/auth/me','GET',undefined,family);
   assert.equal(r.value.user.role,'user');
+  await t.test('Aufgabenfreigabe folgt nur dem aktuellen Namenstag der angemeldeten Person',async()=>{
+    assert.equal((await request('/api/my-tasks','GET',undefined,family)).resp.status,403);
+    assert.equal((await request('/api/paperless/test-private','POST',{document_id:100},admin)).value.denied,true);
+    const scope=require('../src/paperless').createClient().workflowScope();
+    const {db}=require('../src/db');
+    for(const doc of documents){
+      db.prepare("INSERT INTO post_documents(scope,id,title,modified,visible) VALUES(?,?,'Brief','1',?)").run(scope,doc.id,doc.id===15?0:1);
+      db.prepare("INSERT INTO post_tasks(scope,document_id,kind,title,description,priority) VALUES(?,?,'pay',?,'Prüfen','normal')").run(scope,doc.id,'Aufgabe '+doc.id);
+    }
+    const mine=await request('/api/my-tasks?username=Familie2','GET',undefined,family);
+    assert.equal(mine.resp.status,200);
+    assert.deepEqual(mine.value.tasks,[{title:'Aufgabe 11',description:'Prüfen',priority:'normal',status:'open',due:null}]);
+    for(const route of ['/api/post','/api/post/documents/13','/api/post/documents/13/preview']){
+      assert.equal((await request(route,'GET',undefined,family)).resp.status,403);
+    }
+    documents[0].tags=[99,81];
+    assert.deepEqual((await request('/api/my-tasks','GET',undefined,family)).value.tasks,[]);
+    tags.shift();
+    documents[0].tags.push(31);
+    assert.deepEqual((await request('/api/my-tasks','GET',undefined,family)).value.tasks,[]);
+  });
   r=await request('/api/users','GET',undefined,family);
   assert.equal(r.resp.status,403);
   r=await request('/api/users','POST',{username:'stolper',password:'EinSehrLangesPasswort',display_name:'X',role:'admin'},family);

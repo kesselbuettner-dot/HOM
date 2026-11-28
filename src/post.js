@@ -415,6 +415,18 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
       .all(s,id,'done').map(({details,...task})=>({...task,...JSON.parse(details||'{}')}));
   }
 
+  async function memberTasks(username) {
+    const s=requireAccess();
+    const ids=await paperless.memberDocumentIds(username);
+    if(requireAccess()!==s)throw error('Die Paperless-Freigabe hat sich geändert.',409);
+    return db.prepare(
+      'SELECT t.title,t.description,t.priority,t.due,t.status FROM post_tasks t '+
+      'JOIN post_documents d ON d.scope=t.scope AND d.id=t.document_id '+
+      'WHERE t.scope=? AND d.visible=1 AND t.document_id IN (SELECT value FROM json_each(?)) '+
+      "ORDER BY t.status='done', t.due IS NULL,t.due,t.id"
+    ).all(s,JSON.stringify(ids));
+  }
+
   function overview(category='open',page=1) {
     const state=status();
     if (!state.enabled||!state.configured||!state.approved) return {state,counts:{},items:[],page:1,total:0};
@@ -677,7 +689,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
     if (automatic) start();
     else stop();
   }
-  return {status,actionableCount,queue,overview,reviewBatch,detail,preview,correspond,change,prompts,savePrompts,recheckAll,sync,start,stop,setAutomatic};
+  return {status,actionableCount,queue,overview,memberTasks,reviewBatch,detail,preview,correspond,change,prompts,savePrompts,recheckAll,sync,start,stop,setAutomatic};
 }
 
 module.exports={createWorkflow,documentMailContacts};

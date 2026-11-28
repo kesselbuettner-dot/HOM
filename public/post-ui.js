@@ -50,6 +50,19 @@ async function refreshPostBadge(){
   postBadgeTimer=setTimeout(refreshPostBadge,12000);
 }
 
+async function renderMemberTasks(){
+  root.innerHTML=page('Meine Aufgaben','Aufgaben zu Dokumenten mit dem Paperless-Tag „'+E(account.username)+'“.')+
+    '<section class="card" id="memberTasks" aria-live="polite">Aufgaben werden geladen.</section>';
+  const panel=$('memberTasks');
+  try{
+    const {tasks}=await api('/api/my-tasks');
+    panel.innerHTML=table(['Aufgabe','Fällig am','Priorität','Status'],tasks.map(task=>tr([
+      '<strong>'+E(task.title)+'</strong><div>'+E(task.description)+'</div>',
+      E(dateDE(task.due)),E(postPriority[task.priority]),E(postTaskStatus[task.status])
+    ])),empty('✓','Keine Aufgaben','Für diesen Benutzernamen sind keine Aufgaben freigegeben.'));
+  }catch(err){panel.textContent=err.message;}
+}
+
 function closePost(){
   clearTimeout(postPoll);
   postRequest++;
