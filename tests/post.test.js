@@ -365,3 +365,11 @@ test('HOM-Dokumentenworkflow über HTTP mit Paperless und Garlic',async t=>{
   assert.equal((await call('/api/paperless/test-private','POST',{document_id:13})).data.denied,false);
   assert.equal((await call(doc(12))).status,403);
 });
+
+test('Beleg-Adressen werden aus OCR vorgeschlagen und bleiben bei Mehrdeutigkeit auswählbar',()=>{
+  const {documentMailContacts}=require('../src/post');
+  assert.deepEqual(documentMailContacts('Kunde\nkunde@example.test\nKontakt E-Mail: info@musterbetrieb.test', 'Musterbetrieb GmbH'),
+    {options:['kunde@example.test','info@musterbetrieb.test'],suggested:'info@musterbetrieb.test'});
+  assert.equal(documentMailContacts('E-Mail: eins@example.test\nE-Mail: zwei@example.test').suggested,null);
+  assert.equal(documentMailContacts('Automatisch: no-reply@example.test').options.length,0);
+});

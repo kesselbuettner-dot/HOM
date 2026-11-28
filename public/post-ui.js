@@ -251,6 +251,9 @@ function postTaskForm(task,proposal=false){
 }
 function postMailPanel(task,doc){
   const draft=task.draft||{}, mail=task.mail||[];
+  const contacts=doc.mail_contacts||{options:[]};
+  const address=draft.email||contacts.suggested||'';
+  const contactOptions=contacts.options.map(email=>'<option value="'+E(email)+'"></option>').join('');
   const unread=mail.some(entry=>entry.unread);
   const pending=mail.some(entry=>entry.state==='pending');
   const ready=doc.mail_ready&&task.status!=='done'&&!pending;
@@ -262,17 +265,21 @@ function postMailPanel(task,doc){
   return '<section data-post-mail-panel><form data-post-form="correspondence" data-post-task="'+task.id+'" class="post-form">'+
     '<input type="hidden" name="reply_id">'+
     '<label>Firma oder Ansprechpartner<input name="recipient" maxlength="180" value="'+E(draft.recipient)+'"></label>'+
-    '<label>E-Mail-Adresse<input name="email" type="email" maxlength="254" value="'+E(draft.email)+'"></label>'+
+    '<label>E-Mail-Adresse<input name="email" type="email" maxlength="254" list="post-contacts-'+task.id+'" value="'+E(address)+'">'+
+    (address&&!draft.email?'<span class="muted tiny">Vorschlag aus dem Paperless-Beleg</span>':
+      contactOptions&&!draft.email?'<span class="muted tiny">Adressen aus dem Beleg stehen zur Auswahl.</span>':'')+'</label>'+
+    '<datalist id="post-contacts-'+task.id+'">'+contactOptions+'</datalist>'+
     '<label class="post-wide">Betreff<input name="subject" maxlength="180" value="'+E(draft.subject)+'"></label>'+
     '<label class="post-wide">Nachricht<textarea name="text" rows="7" maxlength="6000">'+E(draft.text)+'</textarea></label>'+
     '<label class="post-wide post-mail-attach"><input name="attachment" type="checkbox"'+(draft.attachment?' checked':'')+'> Paperless-Dokument anhängen</label>'+
-    '<div class="post-wide post-actions"><button class="btn secondary small" name="action" value="draft">Entwurf speichern</button>'+
+    '<div class="post-wide post-actions"><button class="btn secondary small" name="action" value="draft">In Gmail-Entwürfe speichern</button>'+
     '<button class="btn primary small" name="action" value="send"'+(ready?'':' disabled')+'>Versand prüfen</button></div></form>'+
-    (!doc.mail_ready?'<p class="muted tiny">Gmail-Versand ist derzeit nicht eingerichtet.</p>':'')+
+    (task.gmail_draft?'<p class="muted tiny">In Gmail gespeichert · <a href="https://mail.google.com/mail/u/0/#drafts" target="_blank" rel="noopener noreferrer">Entwürfe öffnen</a></p>':'')+
+    (!doc.mail_ready?'<p class="muted tiny">Gmail ist derzeit nicht eingerichtet. Entwürfe bleiben in HOM.</p>':'')+
     (pending?'<p class="notice info">Versandstatus offen. HOM prüft Gmail, bevor ein neuer Versand möglich ist.</p>':'')+
     (doc.mail_error?'<p class="muted tiny">'+E(doc.mail_error)+'</p>':'')+
     '<div class="post-details"><div class="post-mail-heading"><h3>Verlauf</h3><div class="post-actions">'+
-    (doc.mail_ready&&mail.length?postButton('Gmail abgleichen','mail_sync',task.id):'')+
+    (doc.mail_ready&&(mail.length||task.gmail_draft)?postButton('Gmail abgleichen','mail_sync',task.id):'')+
     (unread?postButton('Als gelesen markieren','mail_read',task.id):'')+'</div></div>'+
     (entries?'<ol class="post-mail-timeline">'+entries+'</ol>':'<p class="muted">Versand und Antworten erscheinen hier.</p>')+
     (doc.mail_ready?'<details class="post-details"><summary>Gmail-Nachricht zuordnen</summary>'+
@@ -284,15 +291,32 @@ function postMailPanel(task,doc){
 function postTaskPanel(task,doc){
   const selected=postMailTask?.doc===doc.id&&postMailTask.task===task.id;
   const unread=task.mail?.some(entry=>entry.unread);
-  const mailTab=selected?postMailTask.tab==='mail':task.task_type==='repair'||Boolean(task.mail?.length);
-  return '<details class="post-details"'+(selected||!postMailTask&&task.task_type==='repair'?' open':'')+'>'+
-    '<summary>'+E(task.title)+' '+badge(unread?'Neue Antwort':postTaskStatus[task.status],unread?'warn':'neutral')+
-    (task.due?' <span class="muted tiny">'+dateDE(task.due)+'</span>':'')+'</summary>'+
-    '<div data-post-task-panel="'+task.id+'"><div class="post-mail-tabs" aria-label="Aufgabenansicht">'+
+  const mailTab=selected&&postMailTask.tab?postMailTask.tab==='mail':task.task_type==='repair'||Boolean(task.mail?.length);
+  return '<section class="post-task-editor" aria-labelledby="post-task-title-'+task.id+'" data-post-task-panel="'+task.id+'">'+
+    '<header class="post-task-heading"><h3 id="post-task-title-'+task.id+'">'+E(task.title)+'</h3>'+
+    badge(unread?'Neue Antwort':postTaskStatus[task.status],unread?'warn':'neutral')+'</header>'+
+    '<div class="post-mail-tabs" aria-label="Aufgabenansicht">'+
     '<button type="button" data-post-tab="task" aria-pressed="'+!mailTab+'">Aufgabe</button>'+
     '<button type="button" data-post-tab="mail" aria-pressed="'+mailTab+'">Korrespondenz</button></div>'+
     '<div data-post-tab-content="task"'+(mailTab?' hidden':'')+'>'+postTaskForm(task)+'</div>'+
-    '<div data-post-tab-content="mail"'+(mailTab?'':' hidden')+'>'+postMailPanel(task,doc)+'</div></div></details>';
+    '<div data-post-tab-content="mail"'+(mailTab?'':' hidden')+'>'+postMailPanel(task,doc)+'</div></section>';
+}
+function postTaskWorkspace(doc){
+  const open=doc.tasks.filter(task=>task.status!=='done');
+  const done=doc.tasks.filter(task=>task.status==='done');
+  const selected=(postMailTask?.doc===doc.id?doc.tasks.find(task=>task.id===postMailTask.task):null)||
+    open.find(task=>task.mail?.some(entry=>entry.unread))||open.find(task=>task.task_type==='repair')||open[0]||done[0];
+  const rows=tasks=>tasks.map(task=>{
+    const unread=task.mail?.some(entry=>entry.unread);
+    return '<button type="button" class="post-task-row" data-post-command="select_task" data-post-value="'+task.id+
+      '" aria-pressed="'+(task.id===selected?.id)+'"><span class="post-task-row-title">'+E(task.title)+'</span>'+
+      (task.due?'<time class="muted tiny" datetime="'+E(task.due)+'">'+E(dateDE(task.due))+'</time>':'')+
+      badge(unread?'Neue Antwort':postTaskStatus[task.status],unread?'warn':'neutral')+'</button>';
+  }).join('');
+  return '<div class="post-task-list">'+rows(open)+'</div>'+
+    (done.length?'<details class="post-task-completed"'+(selected?.status==='done'?' open':'')+'><summary>Erledigt ('+done.length+
+      ')</summary><div class="post-task-list">'+rows(done)+'</div></details>':'')+
+    (selected?postTaskPanel(selected,doc):'');
 }
 function postPaymentForm(doc){
   const value=doc.payment;
@@ -358,7 +382,7 @@ function postDetail(doc){
       (changeable&&info.proposals?.length?'<h3>Vorschläge zur Freigabe</h3>'+
         info.proposals.map(task=>'<details class="post-details"><summary>'+E(postKinds[task.kind])+'</summary>'+
           postTaskForm({...task,title:postKinds[task.kind]},true)+'</details>').join(''):'')+
-      doc.tasks.map(task=>postTaskPanel(task,doc)).join('')+
+      postTaskWorkspace(doc)+
       '<details class="post-details"><summary>Aufgabe anlegen</summary>'+postTaskForm()+'</details></section>';
   return page(E(doc.title),'Paperless-Dokument '+doc.id,actions)+
     postBatchControls(changeable,doc.review==='passed')+
@@ -487,6 +511,7 @@ document.addEventListener('click',async event=>{
       await postChange({action:command});
       if (command==='approve'&&batch&&batch===postBatch) advancePostBatch();
     }
+    if (command==='select_task') postMailTask={doc:postId,task:Number(value)};
     if (command==='mail_sync'||command==='mail_read') await postCorrespondence(value,{action:command.slice(5)});
     if (command==='discard_proposal') await postChange({action:'discard_proposal',task_type:value});
     if (view==='post') await renderPost();

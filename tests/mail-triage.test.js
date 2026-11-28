@@ -140,3 +140,49 @@ test('Rabattcodes brauchen belegte und eindeutige Ablaufdaten',()=>{
   assert.deepEqual(findCoupon('Rabattcode SAVE20 und Aktionscode SAVE30','Gültig bis 31.12.2026.'),{expires:null});
   assert.equal(findCoupon('Heute im Angebot','20 Prozent Rabatt, kein Code nötig.'),null);
 });
+
+test('Eindeutige Kampagnen erfordern Werbesignale und schützen Vertragsmails sowie Antworten',()=>{
+  const {campaignAdvertising}=require('../src/mail-triage');
+  const ad={subject:'Black Friday: 30 % Rabatt',text:'Nur heute gilt 30 % Rabatt auf ausgewählte Produkte.',
+    headers:new Map([['list-unsubscribe','<mailto:list@example.test>']])};
+  assert.equal(campaignAdvertising(ad,false),true);
+  assert.equal(campaignAdvertising({...ad,subject:'Black Friday: Rechnung für Ihre Bestellung'},true),false);
+  assert.equal(campaignAdvertising({...ad,attachments:[{filename:'Angebot.pdf'}]},true),false);
+  assert.equal(campaignAdvertising({...ad,inReplyTo:'<laufender-vorgang@example.test>'},true),false);
+  assert.equal(campaignAdvertising({...ad,subject:'Angebot zur Reparatur'},true),false);
+});
+
+test('Ein Lauf verschiebt mehr als acht klare, ungelesene Kampagnen in die Werbeablage',async t=>{
+  const db=new DatabaseSync(':memory:');
+  const dir=mkdtempSync(join(tmpdir(),'hom-campaign-'));
+  const password=join(dir,'password');
+  writeFileSync(password,'synthetic');
+  t.after(()=>{db.close();rmSync(dir,{recursive:true,force:true});});
+  const ads=Array.from({length:12},(_,index)=>{
+    const uid=index+1;
+    return {uid,emailId:String(uid),folder:'INBOX',size:128,flags:new Set(),labels:new Set(),
+      envelope:{subject:'Black Friday: 30 % Rabatt'}};
+  });
+  const everything=[...ads,{...ads[0],uid:20,emailId:'20',labels:new Set([String.fromCharCode(92)+'Important'])}];
+  let folder='INBOX';
+  const moved=[];
+  const client={capabilities:new Set(['X-GM-EXT-1','MOVE']),mailbox:{uidValidity:1n},close(){},
+    async list(){return [{path:'Trash',specialUse:String.fromCharCode(92)+'Trash'}];},
+    async mailboxCreate(){},
+    async getMailboxLock(path){folder=path;return {release(){}};},
+    async search(){return everything.filter(item=>item.folder===folder).map(item=>item.uid);},
+    async fetchAll(ids){return everything.filter(item=>item.folder===folder&&(!Array.isArray(ids)||ids.includes(item.uid)));},
+    async fetchOne(uid){return {...everything.find(item=>item.uid===uid),source:Buffer.from('campaign')};},
+    async messageMove(uid,destination){everything.find(item=>item.uid===uid).folder=destination;moved.push([uid,destination]);return true;}
+  };
+  let modelCalls=0;
+  const triage=createMailTriage({db,garlic:{ready:true,classifyMail(){modelCalls++;}},connect:async()=>client,
+    parse:async()=>({subject:'Black Friday: 30 % Rabatt',text:'Nur heute gibt es 30 % Rabatt auf die neue Kollektion.'}),
+    config:{HOM_MAIL_MODE:'quarantine',HOM_MAIL_USER:'test@example.test',HOM_MAIL_PASSWORD_FILE:password}});
+  await triage.sync();
+  assert.equal(modelCalls,0);
+  assert.equal(moved.length,12);
+  assert.equal(moved.every(([,target])=>target==='HOM-Werbung-Pruefen'),true);
+  assert.equal(everything.at(-1).folder,'INBOX');
+  assert.equal(triage.status().fastMoved,12);
+});

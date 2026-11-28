@@ -225,7 +225,9 @@ function mailTriageStatus(state){
   const coupons=state.couponLabel?`${counts.coupon||0} mit ${state.couponLabel} erfasst.`:null;
   const archive=state.archiveCleanup?`Paperless: ${state.archiveCleanup.retained||0} für die 14-Tage-Frist erfasst, ${state.archiveCleanup.trashed||0} im Papierkorb.`:null;
   const delivery=state.deliveryCleanup?`Paketmeldungen: ${state.deliveryCleanup.trashed||0} im Papierkorb (28-Tage-Frist).`:null;
-  return [state.running?'Prüfung läuft.':null,summary,coupons,archive,delivery,state.lastError].filter(Boolean).join(' ');
+  const queue=Number.isInteger(state.inboxPromotions)?state.inboxPromotions+' Nachrichten in der Gmail-Werbekategorie beim letzten Scan.':null;
+  const fast=state.fastMoved?state.fastMoved+' eindeutige Kampagnenmails seit App-Start direkt in die Werbeablage verschoben.':null;
+  return [state.running?'Prüfung läuft.':null,summary,queue,fast,coupons,archive,delivery,state.lastError].filter(Boolean).join(' ');
 }
 function profilePage(){
   return page('Mein Konto','Hier könnt Ihr Euer eigenes Passwort ändern.')+

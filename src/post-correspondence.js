@@ -24,13 +24,14 @@ function parseDraft(input) {
   return draft;
 }
 
-function createCorrespondence({db,atomic,config=process.env,smtp,imap,parse,readSecret=readFileSync}) {
+function createCorrespondence({db,atomic,config=process.env,smtp,imap,parse,compose,readSecret=readFileSync}) {
   const user=String(config.HOM_MAIL_USER||'').trim().toLowerCase();
   const secretFile=String(config.HOM_MAIL_PASSWORD_FILE||'').trim();
   const account=digest(user);
   const ready=address.test(user)&&Boolean(secretFile)&&config.HOM_POST_CORRESPONDENCE!=='0';
   let timer=null,running=null,lastError=null;
   const sending=new Set();
+  const draftWriting=new Set();
   db.exec(
     'CREATE TABLE IF NOT EXISTS post_correspondence ('+
     'task_id INTEGER PRIMARY KEY REFERENCES post_tasks(id) ON DELETE CASCADE, account TEXT NOT NULL,'+
@@ -43,6 +44,9 @@ function createCorrespondence({db,atomic,config=process.env,smtp,imap,parse,read
     ' direction TEXT NOT NULL, state TEXT NOT NULL, email TEXT NOT NULL, subject TEXT NOT NULL, body TEXT NOT NULL,'+
     ' at TEXT NOT NULL, message_id TEXT, gmail_id TEXT, fingerprint TEXT, attachment INTEGER NOT NULL DEFAULT 0,'+
     ' unread INTEGER NOT NULL DEFAULT 0, UNIQUE(task_id,gmail_id), UNIQUE(task_id,fingerprint));'+
+    'CREATE TABLE IF NOT EXISTS post_gmail_drafts ('+
+    'task_id INTEGER PRIMARY KEY REFERENCES post_correspondence(task_id) ON DELETE CASCADE,'+
+    ' message_id TEXT NOT NULL, subject TEXT NOT NULL, email TEXT NOT NULL, body TEXT NOT NULL, attachment INTEGER NOT NULL, saved_at TEXT NOT NULL);'+
     'CREATE INDEX IF NOT EXISTS post_correspondence_thread_lookup ON post_correspondence_threads(thread);'
   );
   const forTask=db.prepare('SELECT * FROM post_correspondence WHERE task_id=? AND account=?');
@@ -92,6 +96,10 @@ function createCorrespondence({db,atomic,config=process.env,smtp,imap,parse,read
       'post_correspondence_messages WHERE task_id=? ORDER BY at DESC,id DESC LIMIT 100').all(taskId).reverse();
   }
 
+  const savedDraft=db.prepare('SELECT * FROM post_gmail_drafts WHERE task_id=?');
+  const clearDraft=db.prepare('DELETE FROM post_gmail_drafts WHERE task_id=? AND message_id=?');
+  const hasDraft=id=>Boolean(forTask.get(id,account)&&savedDraft.get(id));
+
   function markRead(id) {
     if (forTask.get(id,account)) db.prepare('UPDATE post_correspondence_messages SET unread=0 WHERE task_id=?').run(id);
   }
@@ -101,6 +109,85 @@ function createCorrespondence({db,atomic,config=process.env,smtp,imap,parse,read
       db.prepare("UPDATE post_correspondence_messages SET state='sent' WHERE id=?").run(id);
       db.prepare("UPDATE post_tasks SET status='waiting',custom=1 WHERE id=? AND status<>'done'").run(taskId);
     });
+  }
+
+  function ensureThread(taskId) {
+    db.prepare('INSERT OR IGNORE INTO post_correspondence(task_id,account,reference) VALUES(?,?,?)')
+      .run(taskId,account,randomUUID().replace(/-/g,'').slice(0,16));
+    const thread=forTask.get(taskId,account);
+    if (!thread) throw failure('Die Korrespondenz gehört zu einem anderen Gmail-Konto.',409);
+    return thread;
+  }
+
+  function draftMailbox(boxes) {
+    const draft=boxes.find(box=>box.specialUse==='\\Drafts')?.path;
+    const trash=boxes.find(box=>box.specialUse==='\\Trash')?.path;
+    if (!draft||!trash) throw new Error('Gmail draft folder unavailable');
+    return {draft,trash};
+  }
+
+  async function removeStoredDraft(client,trash,original) {
+    const identifier=original.message_id;
+    const candidates=await client.search({header:{'message-id':identifier}},uid);
+    for (const candidate of candidates||[]) {
+      const current=await client.fetchOne(candidate,{envelope:true,flags:true,size:true},uid);
+      if (current?.envelope?.messageId!==identifier||!current.flags?.has('\\Draft')) continue;
+      if (current.envelope.subject!==original.subject||current.envelope.to?.[0]?.address?.toLowerCase()!==original.email.toLowerCase()||
+          !current.size||current.size>23*1024*1024) return false;
+      const raw=(await client.fetchOne(candidate,{source:true},uid))?.source;
+      if (!raw) return false;
+      const parsed=await (parse||require('mailparser').simpleParser)(raw,{skipImageLinks:true});
+      const trim=value=>String(value||'').replace(/\r\n/g,'\n').trim();
+      if (trim(parsed.text)!==trim(original.body)) return false;
+      if (!await client.messageMove(candidate,trash,uid)) return false;
+    }
+    return true;
+  }
+
+  async function saveDraft(task,input,loadAttachment) {
+    if (draftWriting.has(task.id)) throw failure('Der Gmail-Entwurf wird bereits gespeichert.',409);
+    draftWriting.add(task.id);
+    let client;
+    try {
+      const draft=parseDraft(input);
+      const thread=ensureThread(task.id);
+      const reply=input.reply_id===undefined?null:stored.get(task.id,Number(input.reply_id));
+      if (input.reply_id!==undefined&&(!reply||reply.direction!=='in'||reply.email.toLowerCase()!==draft.email.toLowerCase()||
+          !messageId.test(reply.message_id||''))) throw failure('Die Antwortadresse passt nicht zur ausgewählten Nachricht.');
+      const subject=reply?('Re: '+reply.subject.replace(/^(?:re|aw):\s*/i,'')):
+        draft.subject.replace(/\s*\[HOM-[a-f0-9]{16}\]/ig,'')+' [HOM-'+thread.reference+']';
+      const attachment=input.attachment===true?await loadAttachment():null;
+      const signature=digest(JSON.stringify([draft.email,subject,draft.text,reply?.message_id,attachment&&digest(attachment)]));
+      const identifier='<hom.draft.'+thread.reference+'.'+signature.slice(0,24)+'@'+user.split('@')[1]+'>';
+      const original=savedDraft.get(task.id);
+      const options={from:user,to:draft.email,subject,text:draft.text,messageId:identifier,
+        ...(reply?{inReplyTo:reply.message_id,references:reply.message_id}:{}),
+        ...(attachment?{attachments:[{filename:'Paperless-'+task.document_id+'.pdf',content:attachment,contentType:'application/pdf'}]}:{})};
+      const raw=compose?await compose(options):(await require('nodemailer').createTransport({
+        streamTransport:true,buffer:true,newline:'windows',disableFileAccess:true,disableUrlAccess:true
+      }).sendMail(options)).message;
+      client=await connect();
+      const folders=draftMailbox(await client.list());
+      const lock=await client.getMailboxLock(folders.draft);
+      try {
+        const existing=await client.search({header:{'message-id':identifier}},uid);
+        let found=false;
+        for (const candidate of existing||[]) {
+          const result=await client.fetchOne(candidate,{envelope:true,flags:true},uid);
+          if (result?.envelope?.messageId===identifier&&result.flags?.has('\\Draft')) {found=true;break;}
+        }
+        if (!found&&!await client.append(folders.draft,raw,['\\Draft','\\Seen']))
+          throw new Error('Gmail draft append failed');
+        const replaced=!original||original.message_id===identifier||await removeStoredDraft(client,folders.trash,original).catch(()=>false);
+        db.prepare('INSERT OR REPLACE INTO post_gmail_drafts VALUES(?,?,?,?,?,?,?)')
+          .run(task.id,identifier,subject,draft.email,draft.text,Number(Boolean(attachment)),now());
+        return {notice:replaced?'Entwurf in Gmail unter „Entwürfe“ gespeichert.':
+          'Entwurf in Gmail gespeichert. Eine ältere Fassung konnte dort nicht entfernt werden.'};
+      } finally {lock.release();}
+    } catch (err) {
+      if (err.status) throw err;
+      return {notice:'Entwurf in HOM gespeichert. Das Speichern in Gmail ist fehlgeschlagen.'};
+    } finally {client?.close();draftWriting.delete(task.id);}
   }
 
   async function send(task,input,loadAttachment) {
@@ -116,10 +203,7 @@ function createCorrespondence({db,atomic,config=process.env,smtp,imap,parse,read
     const attachment=attach?await loadAttachment():null;
     const fingerprint=digest(JSON.stringify([draft.email,draft.subject,draft.text,attach,reply?.id??null]));
     const prepared=atomic(()=>{
-      db.prepare('INSERT OR IGNORE INTO post_correspondence(task_id,account,reference) VALUES(?,?,?)')
-        .run(task.id,account,randomUUID().replace(/-/g,'').slice(0,16));
-      const thread=forTask.get(task.id,account);
-      if (!thread) throw failure('Die Korrespondenz gehört zu einem anderen Gmail-Konto.',409);
+      const thread=ensureThread(task.id);
       if (db.prepare("SELECT 1 FROM post_correspondence_messages WHERE task_id=? AND state='pending'").get(task.id))
         throw failure('Der letzte Versandstatus ist noch offen. Prüft den Gmail-Abgleich.',409);
       if (db.prepare('SELECT 1 FROM post_correspondence_messages WHERE task_id=? AND fingerprint=?').get(task.id,fingerprint))
@@ -151,6 +235,20 @@ function createCorrespondence({db,atomic,config=process.env,smtp,imap,parse,read
       if (details.draft?.text===draft.text) {
         details.draft={recipient:draft.recipient,email:draft.email,subject:draft.subject,text:''};
         db.prepare('UPDATE post_tasks SET details=? WHERE id=?').run(JSON.stringify(details),task.id);
+      }
+      const original=savedDraft.get(task.id);
+      if (original&&original.email===draft.email&&original.subject===prepared.subject&&
+          original.body===draft.text&&Boolean(original.attachment)===attach) {
+        let client;
+        try {
+          client=await connect();
+          const folders=draftMailbox(await client.list());
+          const lock=await client.getMailboxLock(folders.draft);
+          try {
+            if (await removeStoredDraft(client,folders.trash,original)) clearDraft.run(task.id,original.message_id);
+          } finally {lock.release();}
+        } catch { /* Versand ist bereits bestätigt. Ein Entwurf kann in Gmail verbleiben. */ }
+        finally {client?.close();}
       }
       return {notice:'E-Mail gesendet.'};
     } catch(err) {
@@ -202,7 +300,46 @@ function createCorrespondence({db,atomic,config=process.env,smtp,imap,parse,read
     });
   }
 
+  async function reconcileDraft(client,thread) {
+    const draft=savedDraft.get(thread.task_id);
+    if (!draft||draftWriting.has(thread.task_id)) return;
+    const matches=await client.search({header:{'message-id':draft.message_id}},uid);
+    let sent;
+    for (const candidate of matches||[]) {
+      const message=await client.fetchOne(candidate,meta,uid);
+      if (message?.envelope?.messageId===draft.message_id) {sent=message;break;}
+    }
+    if (!sent) {
+      // Gmail kann beim Versand aus dem Entwurfseditor eine neue Message-ID vergeben.
+      const alternate=await client.search({subject:draft.subject},uid);
+      for (const candidate of (alternate||[]).slice(-20).reverse()) {
+        const message=await client.fetchOne(candidate,meta,uid);
+        if (!message?.emailId||byGmail.get(thread.task_id,message.emailId)||message.envelope?.subject!==draft.subject||
+            String(message.envelope?.from?.[0]?.address||'').toLowerCase()!==user||
+            String(message.envelope?.to?.[0]?.address||'').toLowerCase()!==draft.email.toLowerCase()||
+            !(+new Date(message.internalDate)>=+new Date(draft.saved_at)-1000)||!message.size||message.size>23*1024*1024) continue;
+        const raw=(await client.fetchOne(candidate,{source:true},uid))?.source;
+        if (!raw) continue;
+        const parsed=await (parse||require('mailparser').simpleParser)(raw,{skipImageLinks:true});
+        const trim=value=>String(value||'').replace(/\r\n/g,'\n').trim();
+        if (trim(parsed.text)===trim(draft.body)) {sent=message;break;}
+      }
+    }
+    if (!sent?.emailId||String(sent.envelope?.from?.[0]?.address||'').toLowerCase()!==user) return;
+    if (sent.threadId) rememberThread.run(thread.task_id,String(sent.threadId));
+    atomic(()=>{
+      const result=db.prepare("INSERT OR IGNORE INTO post_correspondence_messages "+
+        "(task_id,direction,state,email,subject,body,at,message_id,gmail_id,attachment) VALUES(?,'out','sent',?,?,?,?,?,?,?)")
+        .run(thread.task_id,draft.email,String(sent.envelope?.subject||draft.subject).slice(0,250),draft.body,
+          sent.internalDate&&Number.isFinite(+new Date(sent.internalDate))?new Date(sent.internalDate).toISOString():now(),
+          messageId.test(sent.envelope?.messageId||'')?sent.envelope.messageId:draft.message_id,sent.emailId,draft.attachment);
+      if (result.changes) db.prepare("UPDATE post_tasks SET status='waiting',custom=1 WHERE id=? AND status<>'done'").run(thread.task_id);
+      clearDraft.run(thread.task_id,draft.message_id);
+    });
+  }
+
   async function reconcileSent(client,thread) {
+    await reconcileDraft(client,thread);
     const outgoing=db.prepare("SELECT * FROM post_correspondence_messages WHERE task_id=? AND direction='out' AND (gmail_id IS NULL OR state='pending')")
       .all(thread.task_id);
     for (const entry of outgoing) {
@@ -306,7 +443,7 @@ function createCorrespondence({db,atomic,config=process.env,smtp,imap,parse,read
     sync();
   }
   function stop(){clearInterval(timer);timer=null;}
-  return {ready,isProtected,history,markRead,send,sync,link,start,stop,status:()=>lastError};
+  return {ready,isProtected,history,hasDraft,markRead,saveDraft,send,sync,link,start,stop,status:()=>lastError};
 }
 
 module.exports={createCorrespondence,parseDraft};
