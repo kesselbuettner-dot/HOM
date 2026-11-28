@@ -118,7 +118,11 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
     async function flush(){
       if(!candidates.length)return;
       progress.stage='KI prüft '+candidates.length+' Mails';checkpoint();
-      const inputs=candidates.map(item=>({subject:String(item.mail.subject||'').slice(0,400),text:mailExcerpt(item.text),mailingList:true,rules:policy.categories}));
+      const inputs=candidates.map(item=>{
+        const subject=String(item.mail.subject||'').slice(0,400),text=mailExcerpt(item.text);
+        return {subject,text,mailingList:Boolean(item.mail.headers?.has('list-unsubscribe')||item.mail.headers?.has('list-id')),
+          evidenceOptions:[subject.slice(0,300),...(text.match(/[\s\S]{10,300}/g)||[])].filter(quote=>quote.length>=10),rules:policy.categories};
+      });
       let results;
       try{
         results=garlic.classifyMails?await garlic.classifyMails(inputs):await Promise.all(inputs.map(input=>garlic.classifyMail(input)));
@@ -133,9 +137,11 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
         }else{for(const item of candidates)retry(item.message);throw error;}
       }
       for(let index=0;index<candidates.length;index++){
-        const item=candidates[index],result=results[index],evidence=normalize(result?.evidence);
+        const item=candidates[index],result=results[index];
+        const quote=Number.isInteger(result?.evidence_index)?inputs[index].evidenceOptions[result.evidence_index]:result?.evidence;
+        const evidence=normalize(quote);
         let category=null;
-        if(['advertising','newsletter','social'].includes(result?.kind)&&evidence.length>=10&&evidence.length<=350&&normalize(item.text).includes(evidence)){
+        if(['advertising','newsletter','social'].includes(result?.kind)&&evidence.length>=10&&evidence.length<=350&&normalize(item.full).includes(evidence)){
           category=result.kind;
           for(const word of (Array.isArray(result.keywords)?result.keywords:[]).slice(0,3)){
             if(typeof word==='string'&&/^[\p{L} -]{3,32}$/u.test(word)&&normalize(item.text).includes(normalize(word)))

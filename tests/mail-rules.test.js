@@ -188,3 +188,27 @@ test('Tracking-Parameter und Abmeldelinks sind keine Paketnummern',()=>{
   assert.equal(hasTrackingNumber('Paketnummer: 00340434123456789012'),true);
   assert.equal(hasTrackingNumber('Tracking number: 1Z1234567890123456'),true);
 });
+
+test('KI kann einen Originalauszug per Index auswählen, aber keine fremden Belege verwenden',async()=>{
+  const db=new DatabaseSync(':memory:');
+  try{
+    const now=Date.now(),subject='Ein Kontakt hat einen neuen Beitrag geteilt',text='Eine automatische Netzwerkbenachrichtigung mit weiteren allgemeinen Informationen.';
+    const m={uid:1,emailId:'index-evidence',size:100,internalDate:new Date(now-30*86400000),flags:new Set(),labels:new Set(),envelope:{subject}};
+    let moved=0;
+    const c={capabilities:new Set(['MOVE']),async getMailboxLock(){return {release(){}};},async search(q){return q.all?[1]:[];},async fetchAll(){return [m];},async fetchOne(id,q){return {...m,...(q.source?{source:Buffer.from(text)}:{})};},async messageMove(){moved++;return true;}};
+    const s=createMailRules({db,account:'indexed',clock:()=>now,protectedCorrespondence:()=>false,parse:async()=>({subject,text,headers:new Map(),attachments:[]})}),p=defaults();p.enabled=true;p.categories.social.action='trash';s.save(p);
+    await s.sync(c,[{specialUse:'\\Trash',path:'Trash'}],{async classifyMail(input){assert.equal(input.mailingList,false);assert.equal(input.evidenceOptions[0],subject);return {kind:'social',evidence_index:0};}});
+    assert.equal(moved,1);
+    s.save(p);await s.sync(c,[{specialUse:'\\Trash',path:'Trash'}],{async classifyMail(){return {kind:'social',evidence_index:999};}});assert.equal(moved,1);
+  }finally{db.close();}
+});
+
+test('Frühere unbestätigte Zählungen werden getrennt erhalten',()=>{
+  const db=new DatabaseSync(':memory:');
+  try{
+    db.exec('CREATE TABLE mail_rule_moves(account TEXT NOT NULL,message_id TEXT NOT NULL,moved_at INTEGER NOT NULL,category TEXT NOT NULL,PRIMARY KEY(account,message_id))');
+    db.prepare('INSERT INTO mail_rule_moves VALUES(?,?,?,?)').run('fixture','old',1,'advertising');
+    const s=createMailRules({db,account:'fixture',clock:Date.now,protectedCorrespondence:()=>false,parse:async()=>({})}).status();
+    assert.equal(s.totals.moved,0);assert.equal(s.totals.legacy,1);
+  }finally{db.close();}
+});
