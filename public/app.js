@@ -239,14 +239,15 @@ function settingsPage(){
   '<div class="help">Bei korrekten Paperless-Rechten wird der Zugriff mit dem Dienstkonto verweigert. Ohne bestandenen Test nicht produktiv nutzen.</div></div>'+
   '<button class="btn secondary" type="submit">Privatzugriff testen</button><p id="paperlessPrivacyResult" class="muted tiny" role="status"></p></form></section>'+
   '<section class="card setting-card" style="margin-top:20px"><h2>Gmail-Werbefilter</h2>'+
-  '<div id="mailRulesEditor"></div>'+
+  '<h3>Prüffortschritt</h3><progress id="mailRuleProgress" max="100" value="0" aria-label="Fortschritt der Gmail-Prüfung" hidden style="width:100%"></progress>'+
+  '<p id="mailTriageStatus" role="status" style="white-space:pre-line"></p><div id="mailRulesEditor"></div>'+
   '<p class="muted">Die KI ordnet Mails nach ihrem Inhalt ein. Mit den Mailregeln bestimmst du, welche Mails bleiben und wann andere in den Papierkorb kommen.</p>'+
   '<button type="button" class="btn secondary" data-mail-triage="status">Status abrufen</button> '+
   '<button type="button" class="btn secondary" data-mail-triage="run">Jetzt prüfen</button>'+
-  '<div class="review-automation-row"><div><strong>Posteingang aufräumen</strong>'+
+  '<div id="mailLegacyCleanup" class="review-automation-row"><div><strong>Posteingang aufräumen</strong>'+
   '<div class="muted tiny">Werbung und Newsletter ungelesen in die Werbeablage verschieben. Eindeutige Paketmeldungen bekannter Versender unter HOM-Paketstatus ablegen.</div></div>'+
   '<button type="button" id="mailInboxCleanup" class="btn secondary" data-mail-triage="inbox" aria-pressed="false" disabled>Status wird geladen</button></div>'+
-  '<progress id="mailRuleProgress" max="100" value="0" aria-label="Fortschritt der Gmail-Prüfung" hidden style="width:100%"></progress><p id="mailTriageStatus" class="muted tiny" role="status"></p><ul id="mailTriageCandidates"></ul></section>';
+  '<ul id="mailTriageCandidates"></ul></section>';
 }
 function mailTriageStatus(state){
   if (!state.ready) return 'Mailprüfung noch nicht eingerichtet.';
@@ -270,12 +271,12 @@ function mailTriageStatus(state){
     return [state.running?'Prüfung läuft.':state.automatic?'Automatische Prüfung aktiv.':'Automatische Prüfung pausiert.',progress?
       progress.stage+' · '+(progress.scanned<total?'Posteingang wird gelesen: '+progress.scanned+' von '+total:
       processed+' von '+total+' Mails berücksichtigt ('+percent+' %) · '+progress.remaining+' noch offen')+
-      ' · In diesem Stapel: '+progress.checked+' geprüft, '+progress.moved+' verschoben.':null,
+      '\nDieser Stapel: '+progress.checked+' geprüft, '+progress.moved+' verschoben.':null,
       'Insgesamt '+(rules.totals?.moved||0)+' Mails nach diesen Regeln in den Papierkorb verschoben (seit Einführung der Zählung).',
       progress?.updatedAt?'Stand: '+new Date(progress.updatedAt).toLocaleString('de-DE')+'.':null,
       'Berücksichtigt umfasst auch bereits geprüfte und geschützte Mails. Die Prüfung läuft in Stapeln; KI und Dokumentenprüfung teilen sich die Rechenleistung.',
       state.running&&rules.ai?.active?.kind==='document'?'Die Mail-KI wartet auf die laufende Dokumentenprüfung.':null,
-      rules.lastError,state.lastError].filter(Boolean).join(' ');
+      rules.lastError,state.lastError].filter(Boolean).join('\n');
   }
   return [state.running?'Prüfung läuft.':null,summary,queue,fast,coupons,archive,delivery,inbox,state.lastError].filter(Boolean).join(' ');
 }
@@ -289,6 +290,8 @@ function renderMailTriage(state,status){
     bar.value=progress?.total?Math.min(100,100*(progress.scanned<progress.total?progress.scanned:progress.processed)/progress.total):0;
     bar.setAttribute('aria-label',progress?.scanned<progress?.total?'Posteingang einlesen':'Gmail-Prüfung: bereits geprüft oder geschützt');
   }
+  const legacy=$('mailLegacyCleanup');
+  if(legacy)legacy.hidden=Boolean(state.mailRules?.rules.enabled);
   const button=$('mailInboxCleanup');
   button.disabled=!state.inboxCleanupAvailable;
   button.setAttribute('aria-pressed',String(state.inboxCleanup));

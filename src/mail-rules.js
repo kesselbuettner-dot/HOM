@@ -116,8 +116,8 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
       const ids=await client.search({all:true},uid);
       progress.total=ids.length;checkpoint();
       const promotions=new Set(await client.search({gmraw:'category:promotions'},uid)),pending=[];
-      for(let offset=0;offset<ids.length;offset+=500){
-        const messages=await client.fetchAll(ids.slice(offset,offset+500),meta,uid);
+      for(let offset=0;offset<ids.length;offset+=2000){
+        const messages=await client.fetchAll(ids.slice(offset,offset+2000),meta,uid);
         for(const message of messages){
           progress.scanned++;
           if(!message.emailId){progress.processed++;continue;}
