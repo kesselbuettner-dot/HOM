@@ -108,7 +108,7 @@ function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,p
   const dueCoupons=db.prepare("SELECT c.message_id,c.expires FROM mail_triage_coupon c JOIN mail_triage t USING(account,message_id) "+
     "WHERE c.account=? AND c.expires IS NOT NULL AND t.state='coupon'");
   const archiveCleanup=archiveCleanupEnabled?createArchivedMailCleanup({db,account,clock,isProtected:message=>
-    protectedCorrespondence(message)||touched(message)||message.labels?.has(COUPON)||lookup.get(account,message.emailId)?.state==='coupon'}):null;
+    protectedCorrespondence(message)||touched(message,true)||message.labels?.has(COUPON)||lookup.get(account,message.emailId)?.state==='coupon'}):null;
   const deliveryCleanup=deliveryCleanupEnabled?createDeliveryCleanup({db,account,clock,isProtected:message=>
     protectedCorrespondence(message)||touched(message,true)||message.labels?.has(COUPON)||message.labels?.has(ARCHIVED_MAIL_LABEL)||
     lookup.get(account,message.emailId)?.state==='coupon'}):null;

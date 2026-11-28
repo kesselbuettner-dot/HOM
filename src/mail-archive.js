@@ -4,6 +4,7 @@ const ARCHIVED_MAIL_LABEL='Paperless-importiert';
 const HOLD_MS=14*86400000;
 const uid={uid:true};
 const metadata={flags:true,labels:true,envelope:true,threadId:true};
+const isRead=message=>message.flags?.has('\\Seen');
 
 function createArchivedMailCleanup({db,account,clock,isProtected}) {
   db.exec('CREATE TABLE IF NOT EXISTS mail_triage_archive (account TEXT NOT NULL, message_id TEXT NOT NULL, observed_at INTEGER NOT NULL, state TEXT NOT NULL, PRIMARY KEY(account,message_id))');
@@ -24,16 +25,16 @@ function createArchivedMailCleanup({db,account,clock,isProtected}) {
       const messages=(await client.fetchAll(ids,metadata,uid)).filter(message=>
         message.emailId&&message.labels?.has(ARCHIVED_MAIL_LABEL)&&!message.flags?.has('\\Deleted'));
       const untracked=messages.filter(message=>!lookup.get(account,message.emailId));
-      const unread=untracked.filter(message=>!message.flags?.has('\\Seen'));
+      const unread=untracked.filter(message=>!isRead(message));
       if (unread.length&&!await client.messageFlagsAdd(unread.map(message=>message.uid),['\\Seen'],uid)) {
         throw new Error('Importierte Gmail-Nachrichten konnten nicht als gelesen markiert werden.');
       }
       for (const message of untracked) save.run(account,message.emailId,clock());
       for (const message of messages) {
         const row=lookup.get(account,message.emailId);
-        if (!row||row.state==='trashed'||clock()-row.observed_at<HOLD_MS||isProtected(message)) continue;
+        if (!row||row.state==='trashed'||clock()-row.observed_at<HOLD_MS||!isRead(message)||isProtected(message)) continue;
         const latest=await client.fetchOne(message.uid,metadata,uid);
-        if (!latest||latest.emailId!==message.emailId||!latest.labels?.has(ARCHIVED_MAIL_LABEL)||isProtected(latest)) continue;
+        if (!latest||latest.emailId!==message.emailId||!latest.labels?.has(ARCHIVED_MAIL_LABEL)||!isRead(latest)||isProtected(latest)) continue;
         if (!await client.messageMove(message.uid,trash,uid)) throw new Error('Archivierte Gmail-Nachricht konnte nicht in den Papierkorb verschoben werden.');
         trashed.run(account,message.emailId);
       }
