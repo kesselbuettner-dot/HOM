@@ -42,3 +42,35 @@ test('Paketmeldungen erst nach 28 Tagen und nur einmal in den Gmail-Papierkorb v
   assert.deepEqual(moves,[[1,'Trash'],[6,'Trash'],[2,'Trash']]);
   assert.deepEqual(cleanup.status(),{trashed:3});
 });
+
+test('HOM sortiert nur reine Statusmails bekannter Versender ungelesen aus dem Posteingang',async t=>{
+  const db=new DatabaseSync(':memory:');
+  t.after(()=>db.close());
+  const sl=String.fromCharCode(92);
+  const seen=sl+'Seen';
+  const make=(uid,subject,sender='status@amazon.de')=>({
+    uid,emailId:'msg-'+uid,flags:new Set([seen]),labels:new Set(),bodyStructure:{type:'text/plain'},
+    envelope:{subject,from:[{address:sender}]}
+  });
+  const messages=[
+    make(1,'Ihr Paket wurde zugestellt'),make(2,'Ihre Rechnung zur Lieferung wurde versandt'),
+    make(3,'Ihr Paket ist abholbereit'),make(4,'Ihre Sendung ist unterwegs','privat@example.test'),
+    make(5,'Re: Ihr Paket wurde zugestellt'),make(6,'Ihr Paket wurde zugestellt')
+  ];
+  messages[5].flags.add(sl+'Flagged');
+  const get=uid=>messages.find(message=>message.uid===uid);
+  const moved=[];
+  const client={capabilities:new Set(['MOVE']),
+    async getMailboxLock(folder){assert.equal(folder,'INBOX');return {release(){}};},
+    async search(query){assert.match(query.gmraw,/^in:inbox /);return messages.map(message=>message.uid);},
+    async fetchAll(ids){return ids.map(get);},async fetchOne(uid){return get(uid);},
+    async mailboxCreate(folder){assert.equal(folder,'HOM-Paketstatus');},
+    async messageFlagsRemove(uid,flags){flags.forEach(flag=>get(uid).flags.delete(flag));return true;},
+    async messageMove(uid,folder){moved.push([uid,folder]);return true;}
+  };
+  const workflow=createDeliveryCleanup({db,account:'test',clock:Date.now,isProtected:message=>message.flags.has(sl+'Flagged')});
+  await workflow.archiveInbox(client,[]);
+  assert.deepEqual(moved,[[1,'HOM-Paketstatus']]);
+  assert.equal(get(1).flags.has(seen),false);
+  assert.equal(messages.slice(1).every(message=>message.flags.has(seen)),true);
+});

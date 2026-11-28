@@ -240,6 +240,9 @@ function settingsPage(){
   '<p class="muted">Qwen prüft neue und ältere Nachrichten im Posteingang. Die Werbeablage hält eindeutige Werbung 14 Tage zur Kontrolle bereit.</p>'+
   '<button type="button" class="btn secondary" data-mail-triage="status">Status abrufen</button> '+
   '<button type="button" class="btn secondary" data-mail-triage="run">Jetzt prüfen</button>'+
+  '<div class="review-automation-row"><div><strong>Posteingang aufräumen</strong>'+
+  '<div class="muted tiny">Werbung und Newsletter ungelesen in die Werbeablage verschieben. Eindeutige Paketmeldungen bekannter Versender unter HOM-Paketstatus ablegen.</div></div>'+
+  '<button type="button" id="mailInboxCleanup" class="btn secondary" data-mail-triage="inbox" aria-pressed="false" disabled>Status wird geladen</button></div>'+
   '<p id="mailTriageStatus" class="muted tiny" role="status"></p><ul id="mailTriageCandidates"></ul></section>';
 }
 function mailTriageStatus(state){
@@ -253,7 +256,26 @@ function mailTriageStatus(state){
   const delivery=state.deliveryCleanup?`Paketmeldungen: ${state.deliveryCleanup.trashed||0} im Papierkorb (28-Tage-Frist).`:null;
   const queue=Number.isInteger(state.inboxPromotions)?state.inboxPromotions+' Nachrichten in der Gmail-Werbekategorie beim letzten Scan.':null;
   const fast=state.fastMoved?state.fastMoved+' eindeutige Kampagnenmails seit App-Start direkt in die Werbeablage verschoben.':null;
-  return [state.running?'Prüfung läuft.':null,summary,queue,fast,coupons,archive,delivery,state.lastError].filter(Boolean).join(' ');
+  const inbox=state.inboxCleanup&&state.deliveryInbox?state.deliveryInbox.moved+
+    ' Paketmeldungen seit App-Start in '+state.deliveryInbox.folder+' abgelegt.':null;
+  return [state.running?'Prüfung läuft.':null,summary,queue,fast,coupons,archive,delivery,inbox,state.lastError].filter(Boolean).join(' ');
+}
+function renderMailTriage(state,status){
+  if (!status.isConnected) return;
+  status.textContent=mailTriageStatus(state);
+  const button=$('mailInboxCleanup');
+  button.disabled=!state.inboxCleanupAvailable;
+  button.setAttribute('aria-pressed',String(state.inboxCleanup));
+  button.textContent=state.inboxCleanup?'Aufräumen pausieren':state.inboxCleanupAvailable?'Aufräumen aktivieren':'Werbeablage erforderlich';
+  $('mailTriageCandidates').replaceChildren(...state.candidates.map(subject=>{
+    const item=document.createElement('li');item.textContent=subject;return item;
+  }));
+}
+async function loadMailTriage(){
+  const status=$('mailTriageStatus');
+  if (!status) return;
+  try {renderMailTriage(await api('/api/mail-triage'),status);}
+  catch(error){if(status.isConnected)status.textContent=error.message;}
 }
 function profilePage(){
   return page('Mein Konto','Hier könnt Ihr Euer eigenes Passwort ändern.')+
@@ -318,7 +340,7 @@ function render(){
   closePost();
   if(view==='ki'&&isAdmin()){renderKiQueue();return;}
   root.innerHTML=({dashboard,households,meters,tariffs,invoices,payments,report:reportPage,forecast:forecastPage,backup:backupPage,users:usersPage,settings:settingsPage,profile:profilePage}[view]||dashboard)();
-  if(view==='settings'&&isAdmin())loadReviewAutomation();
+  if(view==='settings'&&isAdmin()){loadReviewAutomation();loadMailTriage();}
   if(view==='forecast')runForecast().catch(e=>notify(e.message,true));
   if(view==='dashboard'&&isAdmin()){
     const activity=document.createElement('div');
@@ -563,11 +585,10 @@ function register(){
      target.disabled=true;
      try {
        if (target.dataset.mailTriage==='run') await api('/api/mail-triage',{method:'POST'});
-       const state=await api('/api/mail-triage');
-       status.textContent=mailTriageStatus(state);
-       const list=$('mailTriageCandidates');
-       const subjects=state.candidates.map(subject=>{const item=document.createElement('li');item.textContent=subject;return item;});
-       list.replaceChildren(...subjects);
+       const state=target.dataset.mailTriage==='inbox'?await api('/api/mail-triage',{
+         method:'PATCH',body:JSON.stringify({inboxCleanup:target.getAttribute('aria-pressed')!=='true'})
+       }):await api('/api/mail-triage');
+       renderMailTriage(state,status);
      } catch (error) {status.textContent=error.message;}
      finally {target.disabled=false;}
      return;
