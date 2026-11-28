@@ -132,3 +132,30 @@ test('Lange Mails behalten die vollständige Schutzprüfung vor dem kompakten KI
  await service.sync({capabilities:new Set(['MOVE']),async getMailboxLock(){return {release(){}};},async search(){return [1];},async fetchAll(){return [message];},async fetchOne(){return {...message,source:Buffer.from('fixture')};},async messageMove(){throw new Error('Geschützte Mail darf nicht verschoben werden.');}},[{specialUse:'\\Trash',path:'Trash'}],{async classifyMails(){calls++;return [];}});
  assert.equal(calls,0);assert.equal(service.status().progress.checked,1);db.close();
 });
+
+test('Soziale Netzwerkhinweise sind separat wählbar und werden auch ohne Newsletter-Header geprüft',async()=>{
+  const db=new DatabaseSync(':memory:');
+  try{
+    const now=Date.parse('2026-11-28T12:00:00Z');
+    const text='Marie hat einen Beitrag geteilt: Ich habe einen neuen Job und arbeite jetzt als Junior Projektmanagerin.';
+    const message={uid:7,emailId:'social-7',size:200,internalDate:new Date(now-30*86400000),flags:new Set(),labels:new Set(),envelope:{subject:'Neuer Beitrag'}};
+    let moves=0;
+    const client={capabilities:new Set(['MOVE']),async getMailboxLock(){return {release(){}};},
+      async search(query){return query.all||query.gmraw==='category:social'?[7]:[];},
+      async fetchAll(){return [message];},async fetchOne(id,query){return {...message,...(query.source?{source:Buffer.from(text)}:{})};},
+      async messageMove(id,folder){assert.equal(id,7);assert.equal(folder,'Trash');moves++;return true;}};
+    const service=createMailRules({db,account:'social-fixture',clock:()=>now,protectedCorrespondence:()=>false,
+      parse:async()=>({subject:'Neuer Beitrag',text,headers:new Map(),attachments:[]})});
+    const policy=defaults();policy.enabled=true;
+    const old=JSON.parse(JSON.stringify(policy));delete old.categories.social;
+    assert.equal(validateRules(old).categories.social.action,'keep');
+    service.save(policy);
+    const garlic={async classifyMail(){return {kind:'social',evidence:'Ich habe einen neuen Job und arbeite jetzt als Junior Projektmanagerin.'};}};
+    const boxes=[{specialUse:'\\Trash',path:'Trash'}];
+    await service.sync(client,boxes,garlic);assert.equal(moves,0);
+    policy.categories.social.action='trash';policy.categories.social.days=14;service.save(policy);
+    await service.sync(client,boxes,garlic);assert.equal(moves,1);assert.equal(service.status().totals.moved,1);
+    message.flags.add('\\Flagged');service.save(policy);
+    await service.sync(client,boxes,garlic);assert.equal(moves,1);
+  }finally{db.close();}
+});

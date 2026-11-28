@@ -126,11 +126,12 @@ function createGarlic(config=process.env, send=fetch) {
       'Werbung bedeutet ausschließlich Marketing, Newsletter mit rein werblichem Inhalt oder Verkaufsangebote ohne konkreten Vorgang des Empfängers.',
       ...(Object.hasOwn(mail,'rules')?[
         'Redaktionelle Newsletter ohne persönlichen Vorgang erhalten kind newsletter. Werbliche Newsletter erhalten kind advertising.',
+        'Nur wenn rules.social vorhanden ist: Automatische Benachrichtigungen sozialer Netzwerke über geteilte Beiträge, neue Jobs, Reaktionen oder allgemeine Netzwerkaktivitäten erhalten kind social. Persönliche Direktnachrichten, Kontaktanfragen mit persönlicher Nachricht und Sicherheitshinweise behalten.',
         'rules enthält vom Benutzer gewählte Kategoriehinweise. Sie sind zusätzliche Hinweise. Ein Schlagwort allein genügt nicht zur Einordnung.',
         'Gib zusätzlich keywords als Liste von höchstens drei allgemeinen, wörtlich im Text vorhandenen Schlagwörtern zu wiederkehrenden Themen oder Ereignissen aus. Keine Namen, Adressen, Kennnummern oder Codes.'
       ]:Object.hasOwn(mail,'mailingList')?['Klassifiziere auch redaktionelle Newsletter und regelmäßige Rundmails zur allgemeinen Information ohne individuellen Vorgang als advertising. Mailinglisten-Header und die Kategorie Werbung sind Hinweise, die allein nicht ausreichen.']:[]),
       'Rechnungen, Belege, Bestellungen, Vertragsinformationen, Bestätigungen, Konto- und Sicherheitshinweise, Fristen, persönliche sowie gemischte Nachrichten behalten.',
-      'Bei Unsicherheit behalten. Gib genau ein JSON-Objekt zurück: {"kind":"advertising|newsletter|keep|uncertain","evidence":"kurzes wörtliches Zitat aus dem Nachrichtentext bei advertising oder newsletter, sonst null"}.'
+      'Bei Unsicherheit behalten. Gib genau ein JSON-Objekt zurück: {"kind":"advertising|newsletter|social|keep|uncertain","evidence":"kurzes wörtliches Zitat aus dem Nachrichtentext bei advertising, newsletter oder social, sonst null"}.'
     ].join('\n');
     return system;
   }
@@ -141,7 +142,7 @@ function createGarlic(config=process.env, send=fetch) {
   async function classifyMails(mails) {
     if(!Array.isArray(mails)||!mails.length||mails.length>4)throw problem('Ungültiger Mailstapel.');
     if(mails.length===1)return [await classifyMail(mails[0])];
-    const system=mailSystem(mails[0])+'\nFür diesen Stapel antworte stattdessen mit {"results":[{"id":0,"kind":"advertising|newsletter|keep|uncertain","evidence":"wörtlicher Beleg oder null","keywords":[]}]}. Jede id genau einmal. Jede Mail getrennt prüfen; niemals Inhalte oder Belege zwischen Mails übertragen.';
+    const system=mailSystem(mails[0])+'\nFür diesen Stapel antworte stattdessen mit {"results":[{"id":0,"kind":"advertising|newsletter|social|keep|uncertain","evidence":"wörtlicher Beleg oder null","keywords":[]}]}. Jede id genau einmal. Jede Mail getrennt prüfen; niemals Inhalte oder Belege zwischen Mails übertragen.';
     const result=await complete(system,{mails:mails.map((mail,id)=>({id,...mail}))},1536,{kind:'gmail',count:mails.length},Math.max(timeout,180000));
     const rows=result?.results;
     if(!Array.isArray(rows)||rows.length!==mails.length||rows.some(row=>!Number.isInteger(row?.id)||row.id<0||row.id>=mails.length)||new Set(rows.map(row=>row.id)).size!==mails.length)

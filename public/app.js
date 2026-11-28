@@ -312,7 +312,7 @@ function renderMailRules(state){
   if(!editor||!state.mailRules)return;
   if(editor.dataset.loaded){renderMailSuggestions(state);return;}
   const policy=state.mailRules.rules;
-  const names={advertising:'Werbung',newsletter:'Newsletter',delivery:'Zustellung',coupon:'Gutscheine'};
+  const names={advertising:'Werbung',newsletter:'Newsletter',social:'Soziale Netzwerke',delivery:'Zustellung',coupon:'Gutscheine'};
   editor.innerHTML='<h3>Was soll mit meinen Mails passieren?</h3><label><input type="checkbox" id="mailRulesEnabled" '+(policy.enabled?'checked':'')+'> Diese Mailregeln aktivieren</label>'+
     '<p class="muted tiny">Für jede Kategorie wählst du, ob die Mails bleiben oder nach einer Wartezeit in den Papierkorb kommen. Die Wartezeit zählt ab Empfang der Mail. 0 Tage bedeutet beim nächsten Prüflauf.</p>'+
     Object.entries(names).map(([key,name])=>{
@@ -331,7 +331,7 @@ function renderMailRules(state){
   renderMailSuggestions(state);
 }
 function renderMailSuggestions(state){
-  const names={advertising:'Werbung',newsletter:'Newsletter',delivery:'Zustellung',coupon:'Gutscheine'};
+  const names={advertising:'Werbung',newsletter:'Newsletter',social:'Soziale Netzwerke',delivery:'Zustellung',coupon:'Gutscheine'};
   $('mailRuleSuggestions').innerHTML=state.mailRules.suggestions.length?'<h4>Häufige KI-Schlagwörter</h4>'+
     state.mailRules.suggestions.map(item=>'<button type="button" class="btn secondary small" data-mail-suggestion="'+E(item.keyword)+'" data-category="'+item.category+'">'+
       E(names[item.category]+' · '+item.keyword+' ('+item.occurrences+' Mails)')+'</button>').join(' '):'';

@@ -2,7 +2,7 @@
 
 const {findCoupon,couponExpired}=require('./mail-coupon');
 const {deliveryNotice}=require('./mail-delivery');
-const categories={advertising:'Werbung',newsletter:'Newsletter',delivery:'Zustellung',coupon:'Gutscheine'};
+const categories={advertising:'Werbung',newsletter:'Newsletter',social:'Soziale Netzwerke',delivery:'Zustellung',coupon:'Gutscheine'};
 const DAY=86400000;
 const uid={uid:true};
 const meta={flags:true,labels:true,envelope:true,threadId:true,size:true,internalDate:true};
@@ -19,7 +19,7 @@ function validateRules(input){
     throw Object.assign(new Error('Ungültige Mailregeln.'),{status:400});
   const rules={enabled:input.enabled,categories:{}};
   for(const key of Object.keys(categories)){
-    const rule=input.categories?.[key];
+    const rule=input.categories?.[key]??(key==='social'?defaults().categories.social:undefined);
     if(!rule||!['keep','trash'].includes(rule.action)||!Number.isInteger(rule.days)||rule.days<0||rule.days>365||
       typeof rule.keepCodes!=='boolean'||typeof rule.keepTracking!=='boolean'||!Array.isArray(rule.keywords)||
       rule.keywords.length>5||rule.keywords.some(word=>typeof word!=='string'||word.trim().length<3||word.length>40))
@@ -111,7 +111,7 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
       for(let index=0;index<candidates.length;index++){
         const item=candidates[index],result=results[index],evidence=normalize(result?.evidence);
         let category=null;
-        if(['advertising','newsletter'].includes(result?.kind)&&evidence.length>=10&&evidence.length<=350&&normalize(item.text).includes(evidence)){
+        if(['advertising','newsletter','social'].includes(result?.kind)&&evidence.length>=10&&evidence.length<=350&&normalize(item.text).includes(evidence)){
           category=result.kind;
           for(const word of (Array.isArray(result.keywords)?result.keywords:[]).slice(0,3)){
             if(typeof word==='string'&&/^[\p{L} -]{3,32}$/u.test(word)&&normalize(item.text).includes(normalize(word)))
@@ -125,7 +125,8 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
     try{
       const ids=await client.search({all:true},uid);
       progress.total=ids.length;checkpoint();
-      const promotions=new Set(await client.search({gmraw:'category:promotions'},uid)),pending=[];
+      const promotions=new Set(await client.search({gmraw:'category:promotions'},uid));
+      const social=new Set(await client.search({gmraw:'category:social'},uid)),pending=[];
       for(let offset=0;offset<ids.length;offset+=2000){
         const messages=await client.fetchAll(ids.slice(offset,offset+2000),meta,uid);
         for(const message of messages){
@@ -155,11 +156,11 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
         const category=coupon?'coupon':deliveryNotice(message)?'delivery':null;
         if(category){await finish(item,category);continue;}
         const bulk=mail.headers?.has('list-unsubscribe')||mail.headers?.has('list-id')||/\b(bulk|list)\b/i.test(String(mail.headers?.get('precedence')||''));
-        const actionable=['advertising','newsletter'].some(key=>{
+        const actionable=['advertising','newsletter','social'].some(key=>{
           const rule=policy.categories[key],received=+new Date(message.internalDate);
           return rule.action==='trash'&&message.internalDate&&Number.isFinite(received)&&clock()-received>=rule.days*DAY&&!(rule.keepTracking&&trackingNumber(full));
         });
-        if((!bulk&&!promotions.has(message.uid))||!actionable){await finish(item,null);continue;}
+        if((!bulk&&!promotions.has(message.uid)&&!social.has(message.uid))||!actionable){await finish(item,null);continue;}
         if(candidates.reduce((sum,item)=>sum+Math.min(item.text.length,6020),0)+Math.min(text.length,6020)>8000)await flush();
         candidates.push(item);classifications++;
         if(candidates.length>=4)await flush();
