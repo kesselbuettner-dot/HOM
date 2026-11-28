@@ -5,6 +5,7 @@ const {readFileSync}=require('node:fs');
 const {findCoupon,couponExpired}=require('./mail-coupon');
 const {ARCHIVED_MAIL_LABEL,createArchivedMailCleanup}=require('./mail-archive');
 const {createDeliveryCleanup,deliveryNotice}=require('./mail-delivery');
+const {createMailRules}=require('./mail-rules');
 
 const QUARANTINE='HOM-Werbung-Pruefen';
 const COUPON='COUPON!';
@@ -82,6 +83,8 @@ function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,p
   const user=String(config.HOM_MAIL_USER||'').trim();
   const secretFile=String(config.HOM_MAIL_PASSWORD_FILE||'').trim();
   const account=createHash('sha256').update(user.toLowerCase()).digest('hex');
+  const mailRules=createMailRules({db,account,clock,protectedCorrespondence,
+    parse:source=>(parse||require('mailparser').simpleParser)(source,{skipTextLinks:true,skipImageLinks:true})});
   const ready=garlic.ready&&Boolean(user&&secretFile);
   let running=null,timer=null,lastError=null,lastRun=null;
   let inboxValidity=null;
@@ -328,6 +331,11 @@ function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,p
         stage='Die Gmail-IMAP-Erweiterungen sind nicht verfügbar.';
         if (!client.capabilities.has('X-GM-EXT-1')) throw new Error('Gmail-IMAP-Erweiterungen fehlen.');
         stage='Der Gmail-Posteingang konnte nicht vollständig geprüft werden.';
+        if(mode==='quarantine'&&mailRules.status().rules.enabled){
+          await mailRules.sync(client,await client.list(),garlic);
+          lastError=null;
+          return;
+        }
         if (mode==='quarantine') {
           const mailboxes=await client.list();
           if (archiveCleanup) {
@@ -367,7 +375,7 @@ function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,p
     const candidates=mode==='preview'?db.prepare("SELECT p.subject FROM mail_triage_preview p JOIN mail_triage t "+
       "ON t.account=p.account AND t.message_id=p.message_id WHERE p.account=? AND t.state='candidate' ORDER BY t.changed_at DESC LIMIT 10")
       .all(account).map(row=>row.subject):[];
-    return {mode:activated?mode:'off',ready,automatic,running:Boolean(running),lastRun,lastError,counts,candidates,folder:QUARANTINE,
+    return {mailRules:mailRules.status(),mode:activated?mode:'off',ready,automatic,running:Boolean(running),lastRun,lastError,counts,candidates,folder:QUARANTINE,
       inboxPromotions:seenPromotions,fastMoved,inboxCleanup:mode==='quarantine'&&inboxCleanup,
       inboxCleanupAvailable:mode==='quarantine'&&ready,deliveryInbox:deliveryCleanup?.inboxStatus()??null,
       couponLabel:includeCoupons&&mode==='quarantine'?COUPON:null,archiveCleanup:archiveCleanup?.status()??null,
@@ -400,7 +408,13 @@ function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,p
     checkedUids.clear();
     if (value&&automatic) sync();
   }
-  return {sync,status,start,stop,setAutomatic,setInboxCleanup};
+  function saveRules(input){
+    if(input?.enabled&&(mode!=='quarantine'||!ready))
+      throw Object.assign(new Error('Gmail-Werbeablage und KI müssen eingerichtet sein.'),{status:409});
+    mailRules.save(input);
+    return status();
+  }
+  return {sync,status,start,stop,setAutomatic,setInboxCleanup,saveRules};
 }
 
 module.exports={createMailTriage,campaignAdvertising};

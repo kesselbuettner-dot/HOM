@@ -287,6 +287,7 @@ async function handle(req,res){
        if (req.method==='GET') return send(res,200,mailTriage.status());
        if (req.method==='PATCH') {
          const input=await parseBody(req);
+         if(Object.hasOwn(input,'mailRules'))return send(res,200,mailTriage.saveRules(input.mailRules));
          if (typeof input?.inboxCleanup!=='boolean') fail('Ungültige Einstellung.');
          mailTriage.setInboxCleanup(input.inboxCleanup,value=>writeAutomation.run(inboxCleanupKey,value?'1':'0'));
          return send(res,200,mailTriage.status());

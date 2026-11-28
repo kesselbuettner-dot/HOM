@@ -239,6 +239,7 @@ function settingsPage(){
   '<div class="help">Bei korrekten Paperless-Rechten wird der Zugriff mit dem Dienstkonto verweigert. Ohne bestandenen Test nicht produktiv nutzen.</div></div>'+
   '<button class="btn secondary" type="submit">Privatzugriff testen</button><p id="paperlessPrivacyResult" class="muted tiny" role="status"></p></form></section>'+
   '<section class="card setting-card" style="margin-top:20px"><h2>Gmail-Werbefilter</h2>'+
+  '<div id="mailRulesEditor"></div>'+
   '<p class="muted">Qwen prüft neue und ältere Nachrichten im Posteingang. Die Werbeablage hält eindeutige Werbung 14 Tage zur Kontrolle bereit.</p>'+
   '<button type="button" class="btn secondary" data-mail-triage="status">Status abrufen</button> '+
   '<button type="button" class="btn secondary" data-mail-triage="run">Jetzt prüfen</button>'+
@@ -260,11 +261,19 @@ function mailTriageStatus(state){
   const fast=state.fastMoved?state.fastMoved+' eindeutige Kampagnenmails seit App-Start direkt in die Werbeablage verschoben.':null;
   const inbox=state.inboxCleanup&&state.deliveryInbox?state.deliveryInbox.moved+
     ' Paketmeldungen seit App-Start in '+state.deliveryInbox.folder+' abgelegt.':null;
+  if(state.mailRules?.rules.enabled){
+    const rules=state.mailRules;
+    const progress=rules.progress;
+    return [state.running?'Prüfung läuft.':'Prüfung bereit.',progress?
+      progress.stage+' · '+progress.checked+' geprüft · '+progress.moved+' verschoben · '+progress.remaining+' weitere offen.':null,
+      rules.lastError,state.lastError].filter(Boolean).join(' ');
+  }
   return [state.running?'Prüfung läuft.':null,summary,queue,fast,coupons,archive,delivery,inbox,state.lastError].filter(Boolean).join(' ');
 }
 function renderMailTriage(state,status){
   if (!status.isConnected) return;
   status.textContent=mailTriageStatus(state);
+  renderMailRules(state);
   const button=$('mailInboxCleanup');
   button.disabled=!state.inboxCleanupAvailable;
   button.setAttribute('aria-pressed',String(state.inboxCleanup));
@@ -278,6 +287,39 @@ async function loadMailTriage(){
   if (!status) return;
   try {renderMailTriage(await api('/api/mail-triage'),status);}
   catch(error){if(status.isConnected)status.textContent=error.message;}
+  if(status.isConnected)setTimeout(()=>{if(status.isConnected)loadMailTriage();},5000);
+}
+function renderMailRules(state){
+  const editor=$('mailRulesEditor');
+  if(!editor||editor.dataset.loaded||!state.mailRules)return;
+  const policy=state.mailRules.rules;
+  const names={advertising:'Werbung',newsletter:'Newsletter',delivery:'Zustellung',coupon:'Gutscheine'};
+  editor.innerHTML='<h3>Mailregeln</h3><label><input type="checkbox" id="mailRulesEnabled" '+(policy.enabled?'checked':'')+'> Eigene Regeln anwenden</label>'+
+    '<p class="muted tiny">Aufbewahrung ab Empfang der Mail, 0 bis 365 Tage. „Papierkorb“ verschiebt nach Ablauf der Frist. Mehrere Kategorien können gleichzeitig ausgewählt werden.</p>'+
+    Object.entries(names).map(([key,name])=>{
+      const rule=policy.categories[key];
+      return '<fieldset data-mail-rule="'+key+'"><legend>'+name+'</legend>'+
+        '<label>Aktion <select name="action"><option value="keep" '+(rule.action==='keep'?'selected':'')+'>Behalten</option>'+
+        '<option value="trash" '+(rule.action==='trash'?'selected':'')+'>In Papierkorb verschieben</option></select></label> '+
+        '<label>Aufbewahrung <input name="days" type="number" min="0" max="365" value="'+rule.days+'" style="width:90px"> Tage</label>'+
+        '<div><label><input name="keepCodes" type="checkbox" '+(rule.keepCodes?'checked':'')+'> Mail mit gültigem Rabattcode behalten</label> '+
+        '<label><input name="keepTracking" type="checkbox" '+(rule.keepTracking?'checked':'')+'> Mail mit Paketnummer behalten</label></div>'+
+        '<label>Zusätzliche Schlagwörter <input name="keywords" maxlength="204" value="'+E(rule.keywords.join(', '))+'" placeholder="Bis zu fünf, durch Komma getrennt"></label></fieldset>';
+    }).join('')+'<button type="button" class="btn primary" data-mail-triage="rules">Mailregeln speichern</button>'+
+    '<p class="muted tiny">Bei „Behalten“ bleiben die Angaben in der Originalmail verfügbar. Eigene Regeln steuern die Prüfung des Posteingangs und ersetzen dabei die bisherige automatische Ablage.</p>'+
+    '<div id="mailRuleSuggestions"></div>';
+  editor.dataset.loaded='1';
+  $('mailRuleSuggestions').innerHTML=state.mailRules.suggestions.length?'<h4>Häufige KI-Schlagwörter</h4>'+
+    state.mailRules.suggestions.map(item=>'<button type="button" class="btn secondary small" data-mail-suggestion="'+E(item.keyword)+'" data-category="'+item.category+'">'+
+      E(names[item.category]+' · '+item.keyword+' ('+item.count+' Mails)')+'</button>').join(' '):'';
+}
+function selectedMailRules(){
+  return {enabled:$('mailRulesEnabled').checked,categories:Object.fromEntries(
+    [...document.querySelectorAll('[data-mail-rule]')].map(field=>[field.dataset.mailRule,{
+      action:field.querySelector('[name="action"]').value,days:Number(field.querySelector('[name="days"]').value),
+      keepCodes:field.querySelector('[name="keepCodes"]').checked,keepTracking:field.querySelector('[name="keepTracking"]').checked,
+      keywords:field.querySelector('[name="keywords"]').value.split(',').map(word=>word.trim()).filter(Boolean)
+    }]))};
 }
 function profilePage(){
   return page('Mein Konto','Hier könnt Ihr Euer eigenes Passwort ändern.')+
@@ -562,6 +604,14 @@ function register(){
  $('yearPick').addEventListener('change',e=>{year=Number(e.target.value);refresh();});
  document.addEventListener('click',async e=>{
    const target=e.target.closest('button,a');if(!target)return;
+   if(target.dataset.mailSuggestion){
+     const input=document.querySelector('[data-mail-rule="'+target.dataset.category+'"] [name="keywords"]');
+     const words=input.value.split(',').map(word=>word.trim()).filter(Boolean);
+     if(words.length>=5){notify('Maximal fünf Schlagwörter pro Kategorie.',true);return;}
+     input.value=[...new Set([...words,target.dataset.mailSuggestion])].join(', ');
+     notify('Schlagwort übernommen. Mailregeln speichern, um es anzuwenden.');
+     return;
+   }
    if(target.dataset.paperlessOpen!==undefined){
      $('paperlessDialog').showModal();$('paperlessResults').textContent='Bitte Suchbegriff eingeben.';return;
    }
@@ -588,6 +638,10 @@ function register(){
      target.disabled=true;
      try {
        if (target.dataset.mailTriage==='run') await api('/api/mail-triage',{method:'POST'});
+       if(target.dataset.mailTriage==='rules'){
+         await api('/api/mail-triage',{method:'PATCH',body:JSON.stringify({mailRules:selectedMailRules()})});
+         notify('Mailregeln gespeichert.');
+       }
        const state=target.dataset.mailTriage==='inbox'?await api('/api/mail-triage',{
          method:'PATCH',body:JSON.stringify({inboxCleanup:target.getAttribute('aria-pressed')!=='true'})
        }):await api('/api/mail-triage');

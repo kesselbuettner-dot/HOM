@@ -1,0 +1,70 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const {DatabaseSync}=require('node:sqlite');
+const {createMailRules,defaults,validateRules}=require('../src/mail-rules');
+test('Mailregeln sind begrenzt und bleiben nach erneutem Laden erhalten',()=>{
+  const db=new DatabaseSync(':memory:');
+  try{
+    const options={db,account:'fixture',clock:Date.now,protectedCorrespondence:()=>false,parse:async()=>({})};
+    const rules=createMailRules(options),policy=defaults();
+    policy.enabled=true;policy.categories.advertising={...policy.categories.advertising,action:'trash',days:7,keywords:['Sommeraktion']};
+    rules.save(policy);
+    assert.deepEqual(createMailRules(options).status().rules,policy);
+    assert.throws(()=>validateRules({...policy,categories:{...policy.categories,advertising:{...policy.categories.advertising,days:-1}}}),{status:400});
+    assert.throws(()=>validateRules({...policy,categories:{...policy.categories,advertising:{...policy.categories.advertising,keywords:Array(6).fill('Wort')}}}),{status:400});
+  }finally{db.close();}
+});
+test('Inhaltsprüfung, Aufbewahrung, Schutzangaben und bestätigte KI-Schlagwörter',async()=>{
+  const db=new DatabaseSync(':memory:');
+  let now=Date.parse('2026-11-28T12:00:00Z');
+  const offer='Unsere Sommeraktion bietet heute viele günstige Sonderangebote.';
+  const messages=Array.from({length:6},(_,index)=>({uid:index+1,emailId:String(index+1),size:100,
+    internalDate:new Date(now-(index===1?1:30)*86400000),flags:new Set(index===2?['\\Seen']:[]),labels:new Set(),
+    envelope:{subject:index===3?'Rabattcode SAVE20':'Sommeraktion'}}));
+  let selected='',fail=false,classified=0;
+  const moved=[];
+  const client={
+    capabilities:new Set(['MOVE']),
+    async getMailboxLock(folder){selected=folder;return {release(){selected='';}};},
+    async search(){return messages.map(m=>m.uid);},
+    async fetchAll(ids){return messages.filter(m=>ids.includes(m.uid));},
+    async fetchOne(id,query){
+      const message=messages.find(m=>m.uid===id);
+      return {...message,...(query.source?{source:Buffer.from(String(id))}:{})};
+    },
+    async messageMove(id,folder){assert.equal(selected,'INBOX');moved.push([id,folder]);return true;}
+  };
+  const boxes=[{specialUse:'\\Trash',path:'Trash'}];
+  const options={db,account:'fixture',clock:()=>now,protectedCorrespondence:m=>m.uid===6,
+    parse:async source=>{
+      const id=Number(source.toString());
+      return {subject:messages[id-1].envelope.subject,text:id===4?'Ihr Rabattcode SAVE20 ist gültig bis 31.12.2026.':offer,
+        headers:new Map([['list-unsubscribe','example']]),attachments:[]};
+    }};
+  const garlic={async classifyMail(){
+    classified++;
+    if(fail)throw Object.assign(new Error('Timeout'),{code:'garlic_timeout'});
+    return {kind:'advertising',evidence:offer,keywords:['Sommeraktion','Erfundener Begriff']};
+  }};
+  const service=createMailRules(options),policy=defaults();
+  policy.enabled=true;policy.categories.advertising.action='trash';policy.categories.advertising.days=7;
+  policy.categories.coupon.action='trash';policy.categories.coupon.days=0;
+  service.save(policy);
+  await service.sync(client,boxes,garlic);
+  assert.deepEqual(moved,[[1,'Trash'],[3,'Trash'],[5,'Trash']]);
+  assert.equal(messages[2].flags.has('\\Seen'),true);
+  assert.equal(service.status().suggestions.length,1);
+  assert.equal(service.status().suggestions[0].keyword,'sommeraktion');
+  assert.equal(service.status().suggestions[0].occurrences,4);
+  assert.equal(policy.categories.advertising.keywords.length,0);
+  fail=true;service.save(policy);moved.length=0;
+  await assert.rejects(service.sync(client,boxes,garlic),{code:'garlic_timeout'});
+  assert.match(service.status().lastError,/Zeitlimit/);
+  assert.deepEqual(moved,[]);
+  const before=classified;
+  await assert.rejects(service.sync(client,boxes,garlic));
+  assert.equal(classified,before+1);
+  db.close();
+});
+
