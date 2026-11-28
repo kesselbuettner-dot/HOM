@@ -1,5 +1,22 @@
 # HOM – sichere Anmeldung und HTTPS auf der DXP2800
 
+## Zertifikat im Heimnetz · geprüft am 28.11.2026
+
+Für `https://villa-kunterbunt.net/` lieferte das HOM-Gateway auf `192.168.2.189:443` per TLS 1.3 ein Zertifikat mit dem DNS-Namen `villa-kunterbunt.net` im SAN. Beim Verbindungsaufbau mit diesem Hostnamen (SNI) ließen sich Name und Kette über `Caddy Local Authority - ECC Intermediate` bis zur privaten HOM-Stammzertifizierungsstelle prüfen.
+
+| Stammzertifikat | Geprüfter Wert |
+| --- | --- |
+| Name | `Caddy Local Authority - 2026 ECC Root` |
+| SHA-256-Fingerabdruck des Root-Zertifikats | `A7:EC:58:56:07:7E:76:FA:BF:B5:97:28:D5:37:FD:A9:54:FE:99:79:E0:A2:EF:D4:AE:56:41:47:91:FC:A0:A0` |
+| Gültig bis | 21.09.2036, 23:46:32 UTC |
+| Windows-Vertrauensspeicher auf dem geprüften PC | Vertrauenswürdige Stammzertifizierungsstellen des aktuellen Benutzers (`Cert:\CurrentUser\Root`) |
+
+Das NAS-Projekt `hom-ca-export` hat das öffentliche Zertifikat aus `/data/caddy/pki/authorities/local/root.crt` im Caddy-Datenvolume exportiert. Vor dem Windows-Import wurde der auf dem NAS berechnete Fingerabdruck mit dem Fingerabdruck der exportierten Zertifikatsdatei abgeglichen.
+
+**Automatische Erneuerung.** Mit `tls internal` erneuert Caddy das kurzlebige Serverzertifikat selbstständig. Das am Prüftag untersuchte Serverzertifikat hatte zwölf Stunden Laufzeit. Der Windows-Import gilt auch für Folgezertifikate, solange ihre Kette auf dieselbe Root-CA zurückführt. Bei Docker-Updates das Volume `hom_hom_caddy_data` erhalten. Wird die Root-CA ersetzt, muss ihr neuer Fingerabdruck vor dem Import auf den Endgeräten erneut geprüft werden.
+
+**Chrome-Test am 28.11.2026.** Chrome 158.0.8127.88 öffnete die URL in einem frischen Profil mit aktiver Zertifikatsprüfung. Die Seite „Anmelden · Villa Kunterbunt“ zeigte das Passwortfeld, es erschien keine Zertifikatswarnung. Das bestehende Chrome-Fenster zeigte „Villa Kunterbunt · Hauskosten-Manager“. Beim separaten Test mit Windows-curl meldete Schannel `CRYPT_E_NO_REVOCATION_CHECK` für die Sperrprüfung.
+
 ## Neue Loginseite (Version 1.1)
 Die Anwendung bietet jetzt eine eigene Startseite unter `https://villa-kunterbunt.net/login`. Alle angemeldeten Familienmitglieder haben dieselben Rechte; getrennte Konten oder ein Änderungsprotokoll gibt es weiterhin nicht.
 
