@@ -159,3 +159,32 @@ test('Soziale Netzwerkhinweise sind separat wählbar und werden auch ohne Newsle
     await service.sync(client,boxes,garlic);assert.equal(moves,1);
   }finally{db.close();}
 });
+
+test('Ein Gmail-MOVE ohne nachgewiesene Ankunft zählt nicht als Verschiebung',async()=>{
+  const db=new DatabaseSync(':memory:');
+  try{
+    const now=Date.parse('2026-11-28T12:00:00Z'),text='Ein automatischer Netzwerkhinweis über einen geteilten Beitrag.';
+    const message={uid:7,emailId:'stable-id',size:100,internalDate:new Date(now-30*86400000),flags:new Set(),labels:new Set(),envelope:{subject:'Netzwerkhinweis'}};
+    let folder='',confirmed=false;
+    const client={capabilities:new Set(['MOVE']),async getMailboxLock(){folder='INBOX';return {release(){}};},
+      async mailboxOpen(path){folder=path;},async search(query){if(query.emailId){assert.equal(folder,'Trash');return confirmed?[91]:[];}return query.all?[7]:[];},
+      async fetchAll(){return [message];},async fetchOne(id,query){return {...message,...(query.source?{source:Buffer.from(text)}:{})};},
+      async messageMove(){return {path:'INBOX',destination:'Trash'};}};
+    const service=createMailRules({db,account:'verified',clock:()=>now,protectedCorrespondence:()=>false,
+      parse:async()=>({subject:'Netzwerkhinweis',text,headers:new Map(),attachments:[]})});
+    const policy=defaults();policy.enabled=true;policy.categories.social.action='trash';service.save(policy);
+    const garlic={async classifyMail(){return {kind:'social',evidence:text};}},boxes=[{specialUse:'\\Trash',path:'Trash'}];
+    await assert.rejects(service.sync(client,boxes,garlic),/nicht im Papierkorb bestätigt/);
+    assert.equal(service.status().totals.moved,0);assert.equal(folder,'INBOX');
+    confirmed=true;service.save(policy);await service.sync(client,boxes,garlic);
+    assert.equal(service.status().totals.moved,1);assert.equal(folder,'INBOX');
+  }finally{db.close();}
+});
+
+test('Tracking-Parameter und Abmeldelinks sind keine Paketnummern',()=>{
+  const {hasTrackingNumber}=require('../src/mail-rules');
+  assert.equal(hasTrackingNumber('LinkedIn Beitrag https://www.linkedin.com/email?trackingId=ABC123456'),false);
+  assert.equal(hasTrackingNumber('tracking unsubscribe'),false);
+  assert.equal(hasTrackingNumber('Paketnummer: 00340434123456789012'),true);
+  assert.equal(hasTrackingNumber('Tracking number: 1Z1234567890123456'),true);
+});

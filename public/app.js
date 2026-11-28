@@ -272,7 +272,7 @@ function mailTriageStatus(state){
       progress.stage+' · '+(progress.scanned<total?'Posteingang wird gelesen: '+progress.scanned+' von '+total:
       processed+' von '+total+' Mails berücksichtigt ('+percent+' %) · '+progress.remaining+' noch offen')+
       '\nDieser Stapel: '+progress.checked+' geprüft, '+progress.moved+' verschoben.':null,
-      'Insgesamt '+(rules.totals?.moved||0)+' Mails nach diesen Regeln in den Papierkorb verschoben (seit Einführung der Zählung).',
+      'Insgesamt '+(rules.totals?.moved||0)+' Mails nach diesen Regeln im Gmail-Papierkorb bestätigt.',
       progress?.updatedAt?'Stand: '+new Date(progress.updatedAt).toLocaleString('de-DE')+'.':null,
       'Berücksichtigt umfasst auch bereits geprüfte und geschützte Mails. Die Prüfung läuft in Stapeln; KI und Dokumentenprüfung teilen sich die Rechenleistung.',
       state.running&&rules.ai?.active?.kind==='document'?'Die Mail-KI wartet auf die laufende Dokumentenprüfung.':null,

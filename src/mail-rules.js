@@ -9,6 +9,8 @@ const meta={flags:true,labels:true,envelope:true,threadId:true,size:true,interna
 const protectedContent=/rechnung|mahnung|vertrags|bestellbestätigung|zahlungs|beitrags|kündigung|kontoauszug|sicherheitswarnung|anmeldeversuch|bestätigungscode|verification code|payment due|invoice|reklamation|zustellproblem|nicht zugestellt|fehlgeschlagen/i;
 const normalize=value=>String(value||'').normalize('NFKC').toLowerCase();
 const mailExcerpt=text=>text.length<=6000?text:text.slice(0,4500)+'\n[Auszug gekürzt]\n'+text.slice(-1500);
+const hasTrackingNumber=full=>[...full.matchAll(/\b(?:sendungsnummer|paketnummer|tracking(?:nummer| number| code)?|shipment number)(?:\s*[:#]\s*|\s+)([A-Z0-9-]{6,40})\b/gi)]
+  .some(match=>/\d/.test(match[1]));
 function defaults(){
   return {enabled:false,categories:Object.fromEntries(Object.keys(categories).map(key=>[key,{
     action:'keep',days:key==='delivery'?28:14,keepCodes:true,keepTracking:true,keywords:[]
@@ -41,6 +43,18 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
   db.exec('CREATE TABLE IF NOT EXISTS mail_rule_checks(account TEXT NOT NULL,message_id TEXT NOT NULL,checked_at INTEGER NOT NULL,category TEXT,PRIMARY KEY(account,message_id));'+
     'CREATE TABLE IF NOT EXISTS mail_rule_suggestions(account TEXT NOT NULL,message_id TEXT NOT NULL,category TEXT NOT NULL,keyword TEXT NOT NULL,PRIMARY KEY(account,message_id,category,keyword));');
   db.exec('CREATE TABLE IF NOT EXISTS mail_rule_moves(account TEXT NOT NULL,message_id TEXT NOT NULL,moved_at INTEGER NOT NULL,category TEXT NOT NULL,PRIMARY KEY(account,message_id))');
+  if(!db.prepare('PRAGMA table_info(mail_rule_moves)').all().some(column=>column.name==='verified'))
+    db.exec('ALTER TABLE mail_rule_moves ADD COLUMN verified INTEGER NOT NULL DEFAULT 0');
+  const engineKey='mail_rules_engine_verified_'+account;
+  if(!db.prepare('SELECT value FROM settings WHERE key=?').get(engineKey)){
+    db.prepare('DELETE FROM mail_rule_checks WHERE account=?').run(account);
+    db.prepare('INSERT INTO settings VALUES(?,?)').run(engineKey,'1');
+  }
+  const revisionKey='mail_rules_revision_'+account;
+  if(db.prepare('SELECT value FROM settings WHERE key=?').get(revisionKey)?.value!=='2'){
+    db.prepare('DELETE FROM mail_rule_checks WHERE account=?').run(account);
+    db.prepare('INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(revisionKey,'2');
+  }
   function persist(){db.prepare('INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(progressKey,JSON.stringify(progress));}
   const checked=db.prepare('SELECT checked_at FROM mail_rule_checks WHERE account=? AND message_id=?');
   const remember=db.prepare('INSERT INTO mail_rule_checks VALUES(?,?,?,?) ON CONFLICT(account,message_id) DO UPDATE SET checked_at=excluded.checked_at,category=excluded.category');
@@ -48,7 +62,7 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
   const isProtected=message=>protectedCorrespondence(message)||['\\Flagged','\\Answered','\\Draft','\\Deleted'].some(flag=>message.flags?.has(flag))||
     message.labels?.has('\\Important')||message.labels?.has('Paperless-importiert');
   function status(){
-    return {rules,progress,lastError,totals:db.prepare('SELECT COUNT(*) AS moved FROM mail_rule_moves WHERE account=?').get(account),suggestions:db.prepare(
+    return {rules,progress,lastError,totals:db.prepare('SELECT COALESCE(SUM(verified=1),0) AS moved,COALESCE(SUM(verified=0),0) AS legacy FROM mail_rule_moves WHERE account=?').get(account),suggestions:db.prepare(
       'SELECT category,keyword,COUNT(*) AS occurrences FROM mail_rule_suggestions WHERE account=? GROUP BY category,keyword HAVING COUNT(*)>=3 ORDER BY occurrences DESC,keyword LIMIT 8'
     ).all(account)};
   }
@@ -68,7 +82,7 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
     lastError=null;
     const checkpoint=()=>{progress.updatedAt=clock();persist();};
     const retry=message=>remember.run(account,message.emailId,clock()-DAY+600000,null);
-    const trackingNumber=full=>/\b(?:sendungsnummer|paketnummer|tracking(?:nummer| number| code)?|shipment number)\s*[:#]?\s*[A-Z0-9-]{6,40}\b/i.test(full);
+    const trackingNumber=hasTrackingNumber;
     const candidates=[];
     async function finish(item,category){
       if(JSON.stringify(rules)!==snapshot)return;
@@ -81,8 +95,18 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
           const latest=await client.fetchOne(message.uid,meta,uid);
           if(latest&&latest.emailId===message.emailId&&!isProtected(latest)&&
             JSON.stringify(latest.envelope)===JSON.stringify(message.envelope)&&JSON.stringify(rules)===snapshot){
-            if(!await client.messageMove(message.uid,trash,uid))throw new Error('Mail konnte nicht in den Papierkorb verschoben werden.');
-            db.prepare('INSERT OR IGNORE INTO mail_rule_moves VALUES(?,?,?,?)').run(account,message.emailId,clock(),category);
+            const moved=await client.messageMove(message.uid,trash,uid);
+            if(!moved)throw new Error('Mail konnte nicht in den Papierkorb verschoben werden.');
+            // Gmail may acknowledge UID MOVE even when the source UID no longer exists.
+            // Confirm the destination and stable Gmail ID before recording success.
+            if(client.mailboxOpen){
+              try{
+                await client.mailboxOpen(trash);
+                const found=await client.search({emailId:message.emailId},uid);
+                if(!found?.length)throw new Error('Gmail hat die Mail nicht im Papierkorb bestätigt.');
+              }finally{await client.mailboxOpen('INBOX');}
+            }
+            db.prepare('INSERT INTO mail_rule_moves(account,message_id,moved_at,category,verified) VALUES(?,?,?,?,1) ON CONFLICT(account,message_id) DO UPDATE SET moved_at=excluded.moved_at,category=excluded.category,verified=1').run(account,message.emailId,clock(),category);
             progress.moved++;
           }
         }
@@ -139,7 +163,7 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
         }
         progress.remaining=pending.length;checkpoint();
       }
-      pending.sort((a,b)=>a.checkedAt-b.checkedAt||Number(promotions.has(b.message.uid))-Number(promotions.has(a.message.uid))||b.message.uid-a.message.uid);
+      pending.sort((a,b)=>a.checkedAt-b.checkedAt||Number(promotions.has(b.message.uid)||social.has(b.message.uid))-Number(promotions.has(a.message.uid)||social.has(a.message.uid))||b.message.uid-a.message.uid);
       let inspected=0,classifications=0;
       for(const {message} of pending){
         if(inspected>=500||classifications>=32)break;
@@ -155,12 +179,12 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
         }
         const category=coupon?'coupon':deliveryNotice(message)?'delivery':null;
         if(category){await finish(item,category);continue;}
-        const bulk=mail.headers?.has('list-unsubscribe')||mail.headers?.has('list-id')||/\b(bulk|list)\b/i.test(String(mail.headers?.get('precedence')||''));
         const actionable=['advertising','newsletter','social'].some(key=>{
           const rule=policy.categories[key],received=+new Date(message.internalDate);
           return rule.action==='trash'&&message.internalDate&&Number.isFinite(received)&&clock()-received>=rule.days*DAY&&!(rule.keepTracking&&trackingNumber(full));
         });
-        if((!bulk&&!promotions.has(message.uid)&&!social.has(message.uid))||!actionable){await finish(item,null);continue;}
+        // Mailing-list headers and Gmail categories are hints, never prerequisites.
+        if(!actionable){await finish(item,null);continue;}
         if(candidates.reduce((sum,item)=>sum+Math.min(item.text.length,6020),0)+Math.min(text.length,6020)>8000)await flush();
         candidates.push(item);classifications++;
         if(candidates.length>=4)await flush();
@@ -177,5 +201,5 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
   }
   return {status,save,sync};
 }
-module.exports={createMailRules,validateRules,defaults,categories};
+module.exports={createMailRules,validateRules,defaults,categories,hasTrackingNumber};
 
