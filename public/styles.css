@@ -31,3 +31,6 @@
 .paperless-attach-actions{margin:8px 0}
 #paperlessResults{max-height:380px;overflow-y:auto}
 @media(max-width:560px){.paperless-result{align-items:flex-start;flex-direction:column}.paperless-dialog{padding:16px}}
+
+.review-automation-row {display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:.8rem 0}
+.review-automation-row + .review-automation-row {border-top:1px solid #dbe5e7}

@@ -67,8 +67,11 @@ function confirmedAdvertising(result,text) {
   return result?.kind==='advertising'&&evidence.length>=10&&evidence.length<=350&&normalize(text).includes(evidence);
 }
 
-function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,parse,protectedCorrespondence=()=>false}){
-  const mode=['preview','quarantine'].includes(config.HOM_MAIL_MODE)?config.HOM_MAIL_MODE:'off';
+function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,parse,automaticOverride,protectedCorrespondence=()=>false}){
+  const initiallyEnabled=['preview','quarantine'].includes(config.HOM_MAIL_MODE);
+  const mode=config.HOM_MAIL_MODE==='quarantine'?'quarantine':'preview';
+  let automatic=automaticOverride??initiallyEnabled;
+  let activated=initiallyEnabled||automaticOverride!==undefined;
   const includeRead=config.HOM_MAIL_INCLUDE_READ==='1';
   const includeNewsletters=config.HOM_MAIL_INCLUDE_NEWSLETTERS==='1';
   const includeCoupons=config.HOM_MAIL_COUPONS==='1';
@@ -78,7 +81,7 @@ function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,p
   const user=String(config.HOM_MAIL_USER||'').trim();
   const secretFile=String(config.HOM_MAIL_PASSWORD_FILE||'').trim();
   const account=createHash('sha256').update(user.toLowerCase()).digest('hex');
-  const ready=mode!=='off'&&garlic.ready&&Boolean(user&&secretFile);
+  const ready=garlic.ready&&Boolean(user&&secretFile);
   let running=null,timer=null,lastError=null,lastRun=null;
   let inboxValidity=null;
   let seenPromotions=null,fastMoved=0;
@@ -306,7 +309,7 @@ function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,p
   }
 
   function sync(){
-    if (!ready||running) return running;
+    if (!ready||!activated||running) return running;
     running=(async()=>{
       let client;
       let stage='Die Gmail-App-Passwortdatei ist leer oder nicht lesbar.';
@@ -353,21 +356,30 @@ function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,p
     const candidates=mode==='preview'?db.prepare("SELECT p.subject FROM mail_triage_preview p JOIN mail_triage t "+
       "ON t.account=p.account AND t.message_id=p.message_id WHERE p.account=? AND t.state='candidate' ORDER BY t.changed_at DESC LIMIT 10")
       .all(account).map(row=>row.subject):[];
-    return {mode,ready,running:Boolean(running),lastRun,lastError,counts,candidates,folder:QUARANTINE,
+    return {mode:activated?mode:'off',ready,automatic,running:Boolean(running),lastRun,lastError,counts,candidates,folder:QUARANTINE,
       inboxPromotions:seenPromotions,fastMoved,
       couponLabel:includeCoupons&&mode==='quarantine'?COUPON:null,archiveCleanup:archiveCleanup?.status()??null,
       deliveryCleanup:deliveryCleanup?.status()??null};
   }
 
   function start(){
-    if (!ready||timer) return;
-    timer=setInterval(sync,120000);
+    if (!ready||!automatic||timer) return;
+    timer=setInterval(()=>{if (automatic) sync();},120000);
     timer.unref();
     sync();
   }
 
   function stop(){clearInterval(timer);timer=null;}
-  return {sync,status,start,stop};
+  function setAutomatic(value,persist){
+    if (value&&!ready) throw Object.assign(new Error('Gmail und Garlic müssen zuerst eingerichtet sein.'),{status:503});
+    if (value===automatic) return;
+    persist(value);
+    if (value) activated=true;
+    automatic=value;
+    if (automatic) start();
+    else stop();
+  }
+  return {sync,status,start,stop,setAutomatic};
 }
 
 module.exports={createMailTriage,campaignAdvertising};

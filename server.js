@@ -152,8 +152,23 @@ function parseBody(req,limit=8*1024*1024){return new Promise((resolve,reject)=>{
   req.on('end',()=>{try{resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')||'{}'));}catch(e){reject(Object.assign(new Error('Ungültige JSON-Eingabe.'),{status:400}));}});req.on('error',reject);
 });}
 const correspondence=createCorrespondence({db,atomic});
-const post=createWorkflow({db,atomic,paperless,garlic,correspondence,approved:paperlessApproved});
-const mailTriage=createMailTriage({db,garlic,protectedCorrespondence:correspondence.isProtected});
+const automationKeys={documents:'post_automatic',gmail:'mail_triage_automatic'};
+const readAutomation=db.prepare('SELECT value FROM settings WHERE key=?');
+const writeAutomation=db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value');
+function automaticOverride(key){
+  const value=readAutomation.get(automationKeys[key])?.value;
+  return value==='1'?true:value==='0'?false:undefined;
+}
+const post=createWorkflow({db,atomic,paperless,garlic,correspondence,approved:paperlessApproved,automaticOverride:automaticOverride('documents')});
+const mailTriage=createMailTriage({db,garlic,automaticOverride:automaticOverride('gmail'),protectedCorrespondence:correspondence.isProtected});
+function reviewAutomation(){
+  const docs=post.status();
+  const gmail=mailTriage.status();
+  return {
+    documents:{automatic:docs.automatic,running:docs.running,ready:docs.configured&&docs.approved&&docs.garlic_ready},
+    gmail:{automatic:gmail.automatic,running:gmail.running,ready:gmail.ready,mode:gmail.mode}
+  };
+}
 function paperlessApproved(){
   const fingerprint=paperless.fingerprint();
   return Boolean(fingerprint&&db.prepare("SELECT value FROM settings WHERE key='paperless_approval_fingerprint'").get()?.value===fingerprint);
@@ -252,11 +267,24 @@ async function handle(req,res){
    }
    if(p.startsWith('/api/')){
      const user=auth.currentUser(db,req);
+     if (p==='/api/review-automation') {
+       if (!auth.enabled||user?.role!=='admin') fail('Nur Administratoren dürfen die Prüfautomatik ändern.',403);
+       if (req.method==='GET') return send(res,200,reviewAutomation());
+       if (req.method==='PATCH') {
+         const input=await parseBody(req);
+         if (!input||!Object.hasOwn(automationKeys,input.kind)||typeof input.automatic!=='boolean')
+           fail('Ungültige Einstellung.');
+         const workflow=input.kind==='documents'?post:mailTriage;
+         workflow.setAutomatic(input.automatic,value=>writeAutomation.run(automationKeys[input.kind],value?'1':'0'));
+         return send(res,200,reviewAutomation());
+       }
+       fail('Methode nicht erlaubt.',405);
+     }
      if (p==='/api/mail-triage') {
        if (!auth.enabled||user?.role!=='admin') fail('Nur Administratoren dürfen die Mailprüfung öffnen.',403);
        if (req.method==='GET') return send(res,200,mailTriage.status());
        if (req.method==='POST') {
-         if (!mailTriage.status().ready) fail('Die Gmail-Mailprüfung ist noch nicht eingerichtet.',503);
+         if (!mailTriage.status().ready||mailTriage.status().mode==='off') fail('Die Gmail-Mailprüfung ist noch nicht eingerichtet.',503);
          mailTriage.sync();
          return send(res,202,{ok:true});
        }
