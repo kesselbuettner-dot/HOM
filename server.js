@@ -18,6 +18,7 @@ const {createCorrespondence}=require('./src/post-correspondence');
 const HOST=process.env.HOST||'127.0.0.1', PORT=Number(process.env.PORT||4317);
 const allowedOrigins=new Set([`http://127.0.0.1:${PORT}`,`http://localhost:${PORT}`,...(process.env.HOM_ALLOWED_ORIGINS||'').split(',').map(x=>x.trim()).filter(Boolean)]);
 const ROOT=path.join(__dirname,'public');
+const serveSetup=require('./src/setup').createSetup({root:ROOT});
 // Erst die Konten und bestehende Sitzungen laden. Vor init() ist auth.enabled
 // immer false, selbst wenn HOM_PASSWORD_HASH korrekt gesetzt wurde.
 auth.init(db);
@@ -254,6 +255,7 @@ async function handle(req,res){
    if (p==='/healthz' && req.method==='GET') {
      res.writeHead(200,{'Content-Type':'text/plain; charset=utf-8','Cache-Control':'no-store'}); return res.end('ok');
    }
+   if (serveSetup(req,res,u)) return;
    if (auth.enabled) {
      if (p==='/login' && req.method==='GET') {
        if (auth.isAuthenticated(db,req)) return auth.redirect(res,'/');
