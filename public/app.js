@@ -9,6 +9,7 @@ const kinds={strom:'Strom',gas:'Gas',wasser:'Wasser',abwasser:'Abwasser',heizung
 const methods={meter:'Nach Unterzählern',area:'Wohnfläche',persons:'Personen',equal:'Gleichmäßig',custom:'Individuelle Gewichte'};
 const labels={dashboard:'Übersicht',households:'Haushalte',meters:'Zähler & Stände',tariffs:'Tarife',invoices:'Rechnungen',payments:'Abschläge',report:'Jahresabrechnung',forecast:'Kostenprognose',backup:'Datensicherung',users:'Benutzerverwaltung',settings:'Hauseinstellungen',profile:'Mein Konto',post:'Dokumente & Aufgaben'};
 const KindsOptions=Object.entries(kinds).map(([value,label])=>({value,label}));
+labels.ki='KI-Warteschlange';
 let db={households:[],meters:[],readings:[],tariffs:[],invoices:[],payments:[],standing_orders:[],provider_installments:[]},report=null;
 let account=null, houseTitle='Villa Kunterbunt', users=[];
 let view='dashboard', year=new Date().getFullYear(), modalType='', editingID=null, forecastResult=null, timer;
@@ -23,6 +24,8 @@ function updateHouseShell(){
   $('navUsers').hidden=!isAdmin();
   $('navSettings').hidden=!isAdmin();
   $('navPost').hidden=!isAdmin();
+  refreshPostBadge();
+  $('navKi').hidden=!isAdmin();
   document.title=houseTitle+' · Hauskosten-Manager';
 }
 async function loadUsers(){const response=await api('/api/users');users=response.users;}
@@ -207,7 +210,22 @@ function settingsPage(){
   '<form id="paperlessPrivacyForm" class="admin-form"><div class="field"><label for="privateDocumentId">Private Dokument-ID als Negativtest (z. B. Lohnabrechnung)</label>'+
   '<input id="privateDocumentId" name="private_document_id" type="number" min="1" step="1" required>'+
   '<div class="help">Bei korrekten Paperless-Rechten wird der Zugriff mit dem Dienstkonto verweigert. Ohne bestandenen Test nicht produktiv nutzen.</div></div>'+
-  '<button class="btn secondary" type="submit">Privatzugriff testen</button><p id="paperlessPrivacyResult" class="muted tiny" role="status"></p></form></section>';
+  '<button class="btn secondary" type="submit">Privatzugriff testen</button><p id="paperlessPrivacyResult" class="muted tiny" role="status"></p></form></section>'+
+  '<section class="card setting-card" style="margin-top:20px"><h2>Gmail-Werbefilter</h2>'+
+  '<p class="muted">Qwen prüft neue und ältere Nachrichten im Posteingang. Die Werbeablage hält eindeutige Werbung 14 Tage zur Kontrolle bereit.</p>'+
+  '<button type="button" class="btn secondary" data-mail-triage="status">Status abrufen</button> '+
+  '<button type="button" class="btn secondary" data-mail-triage="run">Jetzt prüfen</button>'+
+  '<p id="mailTriageStatus" class="muted tiny" role="status"></p><ul id="mailTriageCandidates"></ul></section>';
+}
+function mailTriageStatus(state){
+  if (!state.ready) return 'Mailprüfung noch nicht eingerichtet.';
+  const counts=state.counts;
+  const summary=(state.mode==='preview'?'Nur Vorschau. ':'Werbeablage '+state.folder+'. ')+
+    (counts.candidate||0)+' Werbeverdachtsfälle · '+(counts.held||0)+' in der Werbeablage · '+(counts.trashed||0)+' im Papierkorb abgelegt.';
+  const coupons=state.couponLabel?`${counts.coupon||0} mit ${state.couponLabel} erfasst.`:null;
+  const archive=state.archiveCleanup?`Paperless: ${state.archiveCleanup.retained||0} für die 14-Tage-Frist erfasst, ${state.archiveCleanup.trashed||0} im Papierkorb.`:null;
+  const delivery=state.deliveryCleanup?`Paketmeldungen: ${state.deliveryCleanup.trashed||0} im Papierkorb (28-Tage-Frist).`:null;
+  return [state.running?'Prüfung läuft.':null,summary,coupons,archive,delivery,state.lastError].filter(Boolean).join(' ');
 }
 function profilePage(){
   return page('Mein Konto','Hier könnt Ihr Euer eigenes Passwort ändern.')+
@@ -270,8 +288,14 @@ async function submitOwnPassword(form){
 function render(){
   if(view==='post'){renderPost();return;}
   closePost();
+  if(view==='ki'&&isAdmin()){renderKiQueue();return;}
   root.innerHTML=({dashboard,households,meters,tariffs,invoices,payments,report:reportPage,forecast:forecastPage,backup:backupPage,users:usersPage,settings:settingsPage,profile:profilePage}[view]||dashboard)();
   if(view==='forecast')runForecast().catch(e=>notify(e.message,true));
+  if(view==='dashboard'&&isAdmin()){
+    const activity=document.createElement('div');
+    root.querySelector('.dashboard-grid').before(activity);
+    pollDashboardActivity(activity);
+  }
 }
 function optionHTML(options,selected){return options.map(o=>`<option value="${E(o.value)}" ${String(selected)===String(o.value)?'selected':''}>${E(o.label)}</option>`).join('');}
 const choices=arr=>arr.map(value=>({value,label:value}));
@@ -491,6 +515,21 @@ function register(){
      selectPaperlessDocument(Number(target.dataset.paperlessChoose),target.dataset.title||'Dokument');return;
    }
    if(target.dataset.paperlessClear!==undefined){clearPaperlessDocument();return;}
+   if(target.dataset.mailTriage!==undefined){
+     const status=$('mailTriageStatus');
+     if (!status) return;
+     target.disabled=true;
+     try {
+       if (target.dataset.mailTriage==='run') await api('/api/mail-triage',{method:'POST'});
+       const state=await api('/api/mail-triage');
+       status.textContent=mailTriageStatus(state);
+       const list=$('mailTriageCandidates');
+       const subjects=state.candidates.map(subject=>{const item=document.createElement('li');item.textContent=subject;return item;});
+       list.replaceChildren(...subjects);
+     } catch (error) {status.textContent=error.message;}
+     finally {target.disabled=false;}
+     return;
+   }
    if(target.dataset.paperlessStatus!==undefined){
      try{const data=await api('/api/paperless/status');
        $('paperlessStatus').textContent=data.verified?'Paperless ist nach bestandenem Privatzugriffstest freigegeben.':

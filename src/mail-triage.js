@@ -1,0 +1,336 @@
+'use strict';
+
+const {createHash}=require('node:crypto');
+const {readFileSync}=require('node:fs');
+const {findCoupon,couponExpired}=require('./mail-coupon');
+const {ARCHIVED_MAIL_LABEL,createArchivedMailCleanup}=require('./mail-archive');
+const {createDeliveryCleanup,deliveryNotice}=require('./mail-delivery');
+
+const QUARANTINE='HOM-Werbung-Pruefen';
+const COUPON='COUPON!';
+const HOLD_MS=14*86400000;
+const MAX_SOURCE=192*1024;
+const MAX_NEWSLETTER_SOURCE=512*1024;
+const MAX_TEXT=12000;
+const BATCH=8;
+const classificationErrors=new Map([
+  ['garlic_timeout','Qwen hat bei der Gmail-Prüfung das Zeitlimit überschritten.'],
+  ['garlic_unreachable','Der lokale Qwen-Dienst war bei der Gmail-Prüfung nicht erreichbar.'],
+  ['garlic_http','Der lokale Qwen-Dienst hat die Gmail-Anfrage mit einem HTTP-Fehler beantwortet.'],
+  ['invalid_response','Qwen hat bei der Gmail-Prüfung keine vollständig lesbare JSON-Antwort geliefert.']
+]);
+const normalize=value=>String(value||'').normalize('NFKC').toLowerCase().replace(/\s+/g,' ').trim();
+const transaction=/rechnung|mahnung|vertrags|bestell(?:ung|nummer|bestätigung)|zahlungs|beitrags|fälligkeit|fristablauf|kündigung|lieferbestätigung|auftragsbestätigung|kontoauszug|sicherheitswarnung|anmeldeversuch|bestätigungscode|versandbestätigung|\binvoice\b|order confirmation|payment (?:due|receipt|failed)|security alert|verification code/i;
+const promotion=/angebot|rabatt|gutschein|newsletter|sonderaktion|spar(?:en|preis)|\bsale\b|\bdeal[s]?\b|\bdiscount\b|\boffers?\b|\d+\s*%/i;
+
+const isRead=message=>Boolean(message.flags?.has('\\Seen'));
+
+function touched(message,alreadyRead=false) {
+  return (!alreadyRead&&isRead(message))||
+    ['\\Flagged','\\Answered','\\Draft','\\Deleted'].some(flag=>message.flags?.has(flag))||
+    message.labels?.has('\\Important');
+}
+
+function decision(parsed,message,isPromotion,includeNewsletters) {
+  const subject=String(parsed.subject||'');
+  const text=String(parsed.text||'').trim();
+  const attachment=parsed.attachments?.some(item=>!includeNewsletters||
+    !(item.contentDisposition==='inline'&&item.contentId&&/^image\//i.test(item.contentType||'')));
+  if (attachment||text.length<20||(!includeNewsletters&&text.length>MAX_TEXT)||transaction.test(subject+'\n'+text)) return null;
+  const bulk=parsed.headers?.has('list-unsubscribe')||/\b(?:bulk|list)\b/i.test(String(parsed.headers?.get('precedence')||''));
+  const mailingList=includeNewsletters&&(bulk||parsed.headers?.has('list-id'));
+  if (!(isPromotion||bulk||mailingList)||(!includeNewsletters&&!promotion.test(subject+'\n'+text))) return null;
+  const from=message.envelope?.from?.[0];
+  return {subject:subject.slice(0,400),sender:String(from?.address||'').slice(0,260),text:text.slice(0,MAX_TEXT),
+    ...(includeNewsletters?{mailingList:Boolean(mailingList),gmailPromotion:isPromotion}:{})};
+}
+
+function confirmedAdvertising(result,text) {
+  const evidence=typeof result?.evidence==='string'?normalize(result.evidence):'';
+  return result?.kind==='advertising'&&evidence.length>=10&&evidence.length<=350&&normalize(text).includes(evidence);
+}
+
+function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,parse,protectedCorrespondence=()=>false}){
+  const mode=['preview','quarantine'].includes(config.HOM_MAIL_MODE)?config.HOM_MAIL_MODE:'off';
+  const includeRead=config.HOM_MAIL_INCLUDE_READ==='1';
+  const includeNewsletters=config.HOM_MAIL_INCLUDE_NEWSLETTERS==='1';
+  const includeCoupons=config.HOM_MAIL_COUPONS==='1';
+  const archiveCleanupEnabled=mode==='quarantine'&&config.HOM_MAIL_ARCHIVE_CLEANUP==='1';
+  const deliveryCleanupEnabled=mode==='quarantine'&&config.HOM_MAIL_DELIVERY_CLEANUP==='1';
+  const sourceLimit=includeNewsletters||includeCoupons?MAX_NEWSLETTER_SOURCE:MAX_SOURCE;
+  const user=String(config.HOM_MAIL_USER||'').trim();
+  const secretFile=String(config.HOM_MAIL_PASSWORD_FILE||'').trim();
+  const account=createHash('sha256').update(user.toLowerCase()).digest('hex');
+  const ready=mode!=='off'&&garlic.ready&&Boolean(user&&secretFile);
+  let running=null,timer=null,lastError=null,lastRun=null;
+  let inboxValidity=null;
+  const checkedUids=new Set();
+  db.exec("CREATE TABLE IF NOT EXISTS mail_triage (account TEXT NOT NULL, message_id TEXT NOT NULL, state TEXT NOT NULL, "+
+    "changed_at INTEGER NOT NULL, read_at_move INTEGER, newsletter_checked INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(account,message_id));"+
+    "CREATE TABLE IF NOT EXISTS mail_triage_preview (account TEXT NOT NULL, message_id TEXT NOT NULL, subject TEXT NOT NULL, PRIMARY KEY(account,message_id));"+
+    "CREATE TABLE IF NOT EXISTS mail_triage_coupon (account TEXT NOT NULL, message_id TEXT NOT NULL, expires TEXT, PRIMARY KEY(account,message_id));");
+  const columns=db.prepare('PRAGMA table_info(mail_triage)').all().map(column=>column.name);
+  if (!columns.includes('read_at_move')) {
+    db.exec('ALTER TABLE mail_triage ADD COLUMN read_at_move INTEGER');
+  }
+  if (!columns.includes('newsletter_checked')) {
+    db.exec('ALTER TABLE mail_triage ADD COLUMN newsletter_checked INTEGER NOT NULL DEFAULT 0');
+  }
+  const lookup=db.prepare('SELECT state,changed_at,read_at_move,newsletter_checked FROM mail_triage WHERE account=? AND message_id=?');
+  const write=db.prepare('INSERT INTO mail_triage (account,message_id,state,changed_at,read_at_move,newsletter_checked) VALUES(?,?,?,?,?,?) '+
+    'ON CONFLICT(account,message_id) DO UPDATE SET state=excluded.state,changed_at=excluded.changed_at,read_at_move=excluded.read_at_move,newsletter_checked=excluded.newsletter_checked');
+  const set=(id,state,readAtMove=null)=>write.run(account,id,state,clock(),readAtMove,Number(includeNewsletters));
+  const couponLookup=db.prepare('SELECT expires FROM mail_triage_coupon WHERE account=? AND message_id=?');
+  const saveCoupon=db.prepare('INSERT OR REPLACE INTO mail_triage_coupon (account,message_id,expires) VALUES(?,?,?)');
+  const dueCoupons=db.prepare("SELECT c.message_id,c.expires FROM mail_triage_coupon c JOIN mail_triage t USING(account,message_id) "+
+    "WHERE c.account=? AND c.expires IS NOT NULL AND t.state='coupon'");
+  const archiveCleanup=archiveCleanupEnabled?createArchivedMailCleanup({db,account,clock,isProtected:message=>
+    protectedCorrespondence(message)||touched(message)||message.labels?.has(COUPON)||lookup.get(account,message.emailId)?.state==='coupon'}):null;
+  const deliveryCleanup=deliveryCleanupEnabled?createDeliveryCleanup({db,account,clock,isProtected:message=>
+    protectedCorrespondence(message)||touched(message,true)||message.labels?.has(COUPON)||message.labels?.has(ARCHIVED_MAIL_LABEL)||
+    lookup.get(account,message.emailId)?.state==='coupon'}):null;
+  const uid={uid:true};
+  const protectedMeta={flags:true,labels:true,envelope:true,threadId:true};
+  const meta={...protectedMeta,size:true};
+
+  async function open(pass){
+    if (connect) return connect(user,pass);
+    const {ImapFlow}=require('imapflow');
+    const client=new ImapFlow({host:'imap.gmail.com',port:993,secure:true,auth:{user,pass},logger:false,
+      connectionTimeout:15000,greetingTimeout:15000,socketTimeout:300000,disableAutoIdle:true});
+    client.on('error',()=>{});
+    try {await client.connect();return client;} catch (error) {client.close();throw error;}
+  }
+
+  async function labelCoupon(client,message,coupon){
+    const latest=await client.fetchOne(message.uid,protectedMeta,uid);
+    if (!latest||latest.emailId!==message.emailId||protectedCorrespondence(latest)||latest.flags?.has('\\Deleted')) return false;
+    if (!latest.labels?.has(COUPON)&&!await client.messageFlagsAdd(message.uid,[COUPON],{...uid,useLabels:true})) {
+      throw new Error('Gmail-Gutscheinlabel konnte nicht gesetzt werden.');
+    }
+    saveCoupon.run(account,message.emailId,coupon.expires);
+    set(message.emailId,'coupon',Number(isRead(latest)));
+    return true;
+  }
+
+  async function expireCoupons(client,trash){
+    const candidates=new Set(dueCoupons.all(account).filter(row=>
+      couponExpired(row.expires,clock())).map(row=>row.message_id));
+    if (!candidates.size) return;
+    const lock=await client.getMailboxLock(COUPON);
+    try {
+      const messages=await client.fetchAll({all:true},protectedMeta,uid);
+      for (const message of messages) {
+        if (!candidates.has(message.emailId)) continue;
+        const latest=await client.fetchOne(message.uid,protectedMeta,uid);
+        if (!latest||latest.emailId!==message.emailId||protectedCorrespondence(latest)||!latest.labels?.has(COUPON)||touched(latest,true)) continue;
+        if (!await client.messageMove(message.uid,trash,uid)) throw new Error('Abgelaufener Gutschein konnte nicht verschoben werden.');
+        set(message.emailId,'trashed');
+      }
+    } finally {lock.release();}
+  }
+
+  async function readMessage(client,message){
+    const source=await client.fetchOne(message.uid,{source:true},uid);
+    if (!source?.source||source.emailId!==message.emailId) return undefined;
+    if (source.source.length>sourceLimit) return null;
+    const parseMail=parse||require('mailparser').simpleParser;
+    try {return await parseMail(source.source,{skipTextLinks:true,skipImageLinks:true});}
+    catch {return null;}
+  }
+
+  function couponFrom(parsed){
+    if (!parsed) return null;
+    const text=String(parsed.text||'');
+    const withoutFutureOrderOffers=text.replace(/\b(?:für|bei|auf)\s+(?:(?:deine|ihre|eure|die|der)[rmn]?\s+)?(?:erste|nächste|kommende)[rmn]?\s+bestellung\b/gi,'');
+    if (transaction.test(`${parsed.subject||''}\n${withoutFutureOrderOffers}`)) return null;
+    return findCoupon(parsed.subject||'',text);
+  }
+
+  async function quarantine(client,mailboxes){
+    const trash=mailboxes.find(item=>item.specialUse==='\\Trash')?.path;
+    if (!trash||!client.capabilities.has('MOVE')) throw new Error('Gmail-Papierkorb oder IMAP MOVE fehlt.');
+    if (includeCoupons) {
+      if (!mailboxes.some(item=>item.path===COUPON)) await client.mailboxCreate(COUPON);
+      await expireCoupons(client,trash);
+    }
+    if (!mailboxes.some(item=>item.path===QUARANTINE)) await client.mailboxCreate(QUARANTINE);
+    const eligible=db.prepare("SELECT message_id FROM mail_triage WHERE account=? AND state IN ('pending','held')").all(account);
+    if (!eligible.length) return;
+    const lock=await client.getMailboxLock(QUARANTINE);
+    try {
+      const messages=await client.fetchAll({all:true},protectedMeta,uid);
+      const candidates=new Set(eligible.map(row=>row.message_id));
+      for (const message of messages) {
+        if (!candidates.has(message.emailId)) continue;
+        const row=lookup.get(account,message.emailId);
+        if (protectedCorrespondence(message)) {set(message.emailId,'protected',row.read_at_move);continue;}
+        if (includeCoupons&&!couponLookup.get(account,message.emailId)) {
+          const parsed=await readMessage(client,message);
+          if (parsed===undefined) continue;
+          const coupon=couponFrom(parsed);
+          if (coupon) {await labelCoupon(client,message,coupon);continue;}
+          saveCoupon.run(account,message.emailId,null);
+        }
+        const alreadyRead=row.read_at_move===1;
+        if (touched(message,alreadyRead)) {set(message.emailId,'protected',row.read_at_move??0);continue;}
+        if (row.state==='held'&&clock()-row.changed_at<HOLD_MS) continue;
+        const latest=await client.fetchOne(message.uid,protectedMeta,uid);
+        if (!latest||latest.emailId!==message.emailId) continue;
+        if (archiveCleanup&&latest.labels?.has(ARCHIVED_MAIL_LABEL)) continue;
+        if (deliveryCleanup&&deliveryNotice(latest)) continue;
+        if (protectedCorrespondence(latest)||touched(latest,alreadyRead)) {set(message.emailId,'protected',row.read_at_move??0);continue;}
+        if (row.state==='pending') {set(message.emailId,'held',row.read_at_move);continue;}
+        if (!await client.messageMove(message.uid,trash,uid)) throw new Error('Papierkorb-Verschiebung fehlgeschlagen.');
+        set(message.emailId,'trashed');
+      }
+    } finally {lock.release();}
+  }
+
+  async function scanInbox(client){
+    const lock=await client.getMailboxLock('INBOX',{readOnly:mode==='preview'});
+    try {
+      if (client.mailbox.uidValidity!==inboxValidity) {
+        inboxValidity=client.mailbox.uidValidity;
+        checkedUids.clear();
+      }
+      const uids=await client.search({all:true},uid);
+      const newest=(uids||[]).filter(id=>!checkedUids.has(id)).sort((a,b)=>b-a);
+      if (!newest.length) return;
+      const promotions=await client.search({gmraw:'category:promotions'},uid);
+      const advertising=new Set(promotions||[]);
+      const remember=db.prepare('INSERT OR REPLACE INTO mail_triage_preview VALUES(?,?,?)');
+      let checked=0;
+      for (let index=0;index<Math.min(newest.length,300)&&checked<BATCH;index+=100) {
+        const messages=await client.fetchAll(newest.slice(index,index+100),meta,uid);
+        for (const message of messages.sort((a,b)=>b.uid-a.uid)) {
+          if (!message.emailId) continue;
+          if (protectedCorrespondence(message)) {checkedUids.add(message.uid);continue;}
+          if (archiveCleanup&&message.labels?.has(ARCHIVED_MAIL_LABEL)) {checkedUids.add(message.uid);continue;}
+          if (deliveryCleanup&&deliveryNotice(message)) {checkedUids.add(message.uid);continue;}
+          const previous=lookup.get(account,message.emailId);
+          const mark=(state,readAtMove)=>{set(message.emailId,state,readAtMove);checkedUids.add(message.uid);};
+          const alreadyRead=includeRead&&isRead(message);
+          const retryRead=alreadyRead&&previous?.state==='protected'&&previous.read_at_move===null&&!touched(message,true);
+          const retryNewsletter=includeNewsletters&&previous?.state==='kept'&&!previous.newsletter_checked;
+          const retryMove=mode==='quarantine'&&previous&&(['candidate','pending'].includes(previous.state)||retryRead);
+          const checkCoupon=includeCoupons&&mode==='quarantine'&&(!previous||['kept','protected','candidate','pending'].includes(previous.state))&&
+            !couponLookup.get(account,message.emailId);
+          if (previous&&!retryMove&&!retryNewsletter&&!checkCoupon) {checkedUids.add(message.uid);continue;}
+          if (message.flags?.has('\\Deleted')||!message.size||message.size>sourceLimit) {
+            if (checkCoupon) saveCoupon.run(account,message.emailId,null);
+            if (!previous||retryMove||retryNewsletter) mark('kept');
+            else checkedUids.add(message.uid);
+            continue;
+          }
+          const protectedMail=mode==='quarantine'&&touched(message,alreadyRead);
+          if (protectedMail&&!checkCoupon) {
+            mark('protected',touched(message,true)?0:null);
+            continue;
+          }
+          const parsed=await readMessage(client,message);
+          if (parsed===undefined) continue;
+          if (checkCoupon) {
+            const coupon=couponFrom(parsed);
+            if (coupon) {
+              if (await labelCoupon(client,message,coupon)) checkedUids.add(message.uid);
+              continue;
+            }
+            saveCoupon.run(account,message.emailId,null);
+          }
+          if (previous&&!retryMove&&!retryNewsletter) {checkedUids.add(message.uid);continue;}
+          if (protectedMail) {mark('protected',touched(message,true)?0:null);continue;}
+          if (!parsed) {mark('kept');continue;}
+          const input=decision(parsed,message,advertising.has(message.uid),includeNewsletters);
+          if (!input) {mark('kept');continue;}
+          checked++;
+          let result;
+          try {result=await garlic.classifyMail(input);}
+          catch (error) {throw Object.assign(new Error('Qwen'),{classificationCode:error?.code||'unknown'});}
+          if (!confirmedAdvertising(result,input.text)) {mark('kept');}
+          else if (mode==='preview') {
+            remember.run(account,message.emailId,input.subject);
+            mark('candidate');
+          }
+          else {
+            const latest=await client.fetchOne(message.uid,protectedMeta,uid);
+            if (!latest||latest.emailId!==message.emailId||protectedCorrespondence(latest)||touched(latest,alreadyRead)||
+                archiveCleanup&&latest.labels?.has(ARCHIVED_MAIL_LABEL)) {mark('protected',0);}
+            else {
+              const readAtMove=Number(isRead(latest));
+              set(message.emailId,'pending',readAtMove);
+              if (!await client.messageMove(message.uid,QUARANTINE,uid)) throw new Error('Werbeablage nicht erreichbar.');
+              mark('held',readAtMove);
+            }
+          }
+          if (checked>=BATCH) break;
+        }
+      }
+    } finally {lock.release();}
+  }
+
+  function sync(){
+    if (!ready||running) return running;
+    running=(async()=>{
+      let client;
+      let stage='Die Gmail-App-Passwortdatei ist leer oder nicht lesbar.';
+      try {
+        const pass=readFileSync(secretFile,'utf8').replace(/\s+/g,'');
+        if (!pass) throw new Error('Gmail-App-Passwort fehlt.');
+        stage='Die Gmail-IMAP-Verbindung oder Anmeldung ist fehlgeschlagen.';
+        client=await open(pass);
+        stage='Die Gmail-IMAP-Erweiterungen sind nicht verfügbar.';
+        if (!client.capabilities.has('X-GM-EXT-1')) throw new Error('Gmail-IMAP-Erweiterungen fehlen.');
+        stage='Der Gmail-Posteingang konnte nicht vollständig geprüft werden.';
+        if (mode==='quarantine') {
+          const mailboxes=await client.list();
+          if (archiveCleanup) {
+            stage='Als importiert markierte Paperless-Mails konnten nicht vollständig bearbeitet werden.';
+            await archiveCleanup.sync(client,mailboxes);
+            stage='Der Gmail-Posteingang konnte nicht vollständig geprüft werden.';
+          }
+          if (deliveryCleanup) {
+            stage='Ältere Paketmeldungen konnten nicht vollständig bearbeitet werden.';
+            await deliveryCleanup.sync(client,mailboxes);
+            stage='Der Gmail-Posteingang konnte nicht vollständig geprüft werden.';
+          }
+          await quarantine(client,mailboxes);
+        }
+        await scanInbox(client);
+        lastError=null;
+      } catch (error) {
+        lastError=error?.classificationCode
+          ?classificationErrors.get(error.classificationCode)||'Qwen konnte eine Gmail-Nachricht nicht klassifizieren.'
+          :stage;
+      } finally {
+        if (client) client.close();
+        lastRun=new Date(clock()).toISOString();
+        running=null;
+      }
+    })();
+    return running;
+  }
+
+  function status(){
+    const counts=Object.fromEntries(db.prepare('SELECT state,COUNT(*) AS total FROM mail_triage WHERE account=? GROUP BY state')
+      .all(account).map(row=>[row.state,row.total]));
+    const candidates=mode==='preview'?db.prepare("SELECT p.subject FROM mail_triage_preview p JOIN mail_triage t "+
+      "ON t.account=p.account AND t.message_id=p.message_id WHERE p.account=? AND t.state='candidate' ORDER BY t.changed_at DESC LIMIT 10")
+      .all(account).map(row=>row.subject):[];
+    return {mode,ready,running:Boolean(running),lastRun,lastError,counts,candidates,folder:QUARANTINE,
+      couponLabel:includeCoupons&&mode==='quarantine'?COUPON:null,archiveCleanup:archiveCleanup?.status()??null,
+      deliveryCleanup:deliveryCleanup?.status()??null};
+  }
+
+  function start(){
+    if (!ready||timer) return;
+    timer=setInterval(sync,120000);
+    timer.unref();
+    sync();
+  }
+
+  function stop(){clearInterval(timer);timer=null;}
+  return {sync,status,start,stop};
+}
+
+module.exports={createMailTriage};

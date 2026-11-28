@@ -1,7 +1,8 @@
 'use strict';
 
 const postSections={
-  open:'Offene Aufgaben',payments:'Offene Zahlungen',deadlines:'Fristen',
+  actionable:'Zu bearbeiten',
+  open:'Offene Aufgaben',payments:'Offene Zahlungen',deadlines:'Fristen',cancellations:'Kündigung prüfen',
   new:'Neue Dokumente',review:'Prüfbedarf',done:'Erledigte Vorgänge',all:'Alle Dokumente'
 };
 const postReview={
@@ -16,18 +17,46 @@ const postTypes={
   authority:'Behördenpost',reminder:'Mahnung',correspondence:'Korrespondenz',information:'Informationsschreiben',other:'Sonstiges'
 };
 const postEvents={
+  title_updated:'Paperless-Titel aktualisiert',title_skipped:'Paperless-Titel beibehalten',proposal_discarded:'Vorschlag verworfen',
   discovered:'Dokument erfasst',queued_change:'Änderung erkannt',started:'Prüfung gestartet',
   manual:'Manuelle Prüfung erforderlich',passed:'KI-Prüfung abgeschlossen',retry:'Wiederholung geplant',
   failed:'Prüfung fehlgeschlagen',task_upsert:'Aufgabe angelegt oder aktualisiert',access_removed:'Archivfreigabe entzogen',
-  unchanged:'Analyse weiterhin gültig',manual_retry:'Erneute Prüfung angefordert',manual_approved:'Prüfung manuell bestätigt',
+  mail_send:'E-Mail-Versand',unchanged:'Analyse weiterhin gültig',manual_retry:'Erneute Prüfung angefordert',manual_approved:'Prüfung manuell bestätigt',
   payment_confirmed:'Zahlung manuell bestätigt',payment_edited:'Zahlungsdaten erfasst',task_created:'Aufgabe angelegt',task_edited:'Aufgabe bearbeitet'
 };
-const postKinds={pay:'Zahlung',cancel:'Kündigung',review:'Bescheidprüfung',reply:'Antwort',monitor:'Frist',submit:'Unterlagen',other:'Sonstige Aufgabe'};
-let postFilter='open',postPage=1,postId=null,postMode='overview',postRequest=0,postPoll=null;
+const postKinds={pay:'Zahlung',repair:'Reparaturanfrage',cancel:'Kündigung',review:'Bescheidprüfung',reply:'Rückfrage oder Antwort',monitor:'Wiedervorlage',submit:'Unterlagen',other:'Sonstige Aufgabe'};
+let postFilter='actionable',postPage=1,postId=null,postMode='overview',postRequest=0,postPoll=null;
+
+let postBatch=null,postBusy=false,postMailTask=null;
+let postBadgeTimer,postBadgeRequest=0;
+function updatePostBadge(count){
+  const badge=$('navPostCount');
+  badge.hidden=!count;
+  badge.textContent=count?number(count):'';
+  $('navPost').setAttribute('aria-label',count?'Dokumente & Aufgaben · '+number(count)+' zu bearbeiten':'Dokumente & Aufgaben');
+}
+async function refreshPostBadge(){
+  clearTimeout(postBadgeTimer);
+  const request=++postBadgeRequest;
+  if (!isAdmin()) return;
+  try {
+    const {count}=await api('/api/post/actionable-count');
+    if (request!==postBadgeRequest) return;
+    updatePostBadge(count);
+  } catch {
+    if (request!==postBadgeRequest) return;
+    updatePostBadge(0);
+  }
+  postBadgeTimer=setTimeout(refreshPostBadge,12000);
+}
 
 function closePost(){
   clearTimeout(postPoll);
   postRequest++;
+  if (postBatch) {
+    postBatch=null;
+    postMode='overview';
+  }
 }
 function postButton(label,command,value='',style='secondary'){
   return '<button type="button" class="btn '+style+' small" data-post-command="'+command+'" data-post-value="'+E(value)+'">'+E(label)+'</button>';
@@ -49,11 +78,93 @@ function postStatusText(state){
   if (!state.approved) return 'Die Paperless-Freigabe fehlt. Führt den Privatzugriffstest in den Hauseinstellungen durch.';
   if (!state.garlic_ready) return 'Für Garlic fehlen Serveradresse, Schlüssel oder gültige Modelleinstellungen.';
   if (state.error) return state.error;
-  if (state.running) return 'Paperless wird abgeglichen oder Garlic prüft Dokumente.';
+  if (state.running) return 'Paperless-Abgleich läuft.';
   return 'Letzter Abgleich: '+postTime(state.last_sync);
 }
+function postJobLabel(kind){
+  return kind==='gmail'?'Gmail-Werbeprüfung':'Paperless-Dokument';
+}
+function postActivityCard(state){
+  const active=state.activity?.active;
+  const jobs=state.preview|| (active?[{...active,status:'running'}]:[]);
+  return '<section class="card post-job-card"><div class="card-head"><div><h2>KI-Verarbeitung</h2><p>'+
+    E(state.model||'')+' · '+E(postStatusText(state))+'</p></div>'+
+    '<button type="button" class="btn secondary small" data-nav="ki">Warteschlange öffnen</button></div>'+
+    postJobTable(jobs.slice(0,jobs[0]?.status==='running'?4:3))+'</section>';
+}
+const jobStates={running:'Läuft',waiting:'Wartet',retry:'Wiederholung geplant',done:'Abgeschlossen',failed:'Fehlgeschlagen'};
+function postJobTable(jobs){
+  return table(['Auftrag','Fortschritt','Zeit','Token/s'],jobs.map(job=>{
+    const section=job.section;
+    const finished=job.status==='done';
+    const percent=section&&(job.status==='running'||finished)
+      ?Math.floor(100*(section.number-(finished?0:1))/section.total)
+      :finished?100:null;
+    const elapsed=job.duration_ms?? (job.started_at?Date.now()-job.started_at:null);
+    const seconds=elapsed===null?null:Math.max(0,Math.floor(elapsed/1000));
+    const runtime=seconds===null?'–':seconds<60?seconds+' s':Math.floor(seconds/60)+' min '+seconds%60+' s';
+    const rate=job.tokens_per_second==null?'–':number(job.tokens_per_second);
+    return tr([
+      '<strong>'+E(job.title||postJobLabel(job.kind))+'</strong><div class="muted tiny">'+
+        E((job.kind==='document'?postTypes[job.type]||'Dokumenttyp offen':'Gmail')+' · '+jobStates[job.status])+'</div>'+
+        (job.error?'<div class="tiny">'+E(job.error)+'</div>':''),
+      (percent===null?'–':percent+' %')+(section?'<div class="muted tiny">Abschnitt '+Number(section.number)+' von '+Number(section.total)+'</div>':''),
+      E(job.status==='retry'?postTime(new Date(job.retry_at).toISOString()):runtime),
+      job.rate_source==='request'&&rate!=='–'?'<span title="Durchschnitt über die gesamte Anfrage">'+E(rate)+'</span>':E(rate)
+    ]);
+  }),'<p class="muted">Keine Aufträge in dieser Ansicht.</p>');
+}
+
+let kiFilter='all',kiPage=1;
+function renderKiQueue(){
+  root.innerHTML=page('KI-Warteschlange','Aktiver Auftrag, wartende Aufträge und letzte Ergebnisse.')+
+    '<section class="card post-job-card"><label>Auftragstyp <select id="kiFilter">'+
+    postOptions({all:'Alle Aufträge',gmail:'Gmail-Werbeprüfung',document:'Alle Dokumente',unknown:'Dokumenttyp offen',
+      ...Object.fromEntries(Object.entries(postTypes).filter(([key])=>key!=='general'))},kiFilter)+'</select></label>'+
+    '<div id="kiQueueRows"></div></section>';
+  const target=$('kiQueueRows');
+  $('kiFilter').addEventListener('change',event=>{
+    kiFilter=event.target.value;
+    kiPage=1;
+    render();
+    $('kiFilter').focus();
+  });
+  target.addEventListener('click',event=>{
+    const button=event.target.closest('[data-ki-page]');
+    if (!button) return;
+    kiPage=Number(button.dataset.kiPage);
+    render();
+  });
+  pollKiQueue(target);
+}
+async function pollKiQueue(target){
+  try{
+    const result=await api('/api/post/queue?filter='+encodeURIComponent(kiFilter)+'&page='+kiPage);
+    if (!target.isConnected) return;
+    const pages=Math.max(1,Math.ceil(result.total/result.page_size));
+    if(kiPage>pages){kiPage=pages;return pollKiQueue(target);}
+    const pageButton=(label,targetPage)=>'<button type="button" class="btn secondary small" data-ki-page="'+targetPage+'">'+label+'</button>';
+    target.innerHTML='<h2>Warteschlange ('+Number(result.total)+')</h2>'+postJobTable(result.items)+
+      '<div class="post-pager">'+(kiPage>1?pageButton('Zurück',kiPage-1):'')+
+      '<span>Seite '+kiPage+' von '+pages+'</span>'+(kiPage<pages?pageButton('Weiter',kiPage+1):'')+'</div>'+
+      '<h2>Letzte KI-Anfragen</h2><p class="muted tiny">Token/s stammen aus der Modellantwort oder dem Durchschnitt der abgeschlossenen Anfrage.</p>'+
+      postJobTable(result.recent);
+  }catch{
+    if(target.isConnected) target.textContent='KI-Warteschlange zurzeit nicht abrufbar.';
+  }
+  if(target.isConnected) postPoll=setTimeout(()=>pollKiQueue(target),5000);
+}
+async function pollDashboardActivity(target){
+  try {
+    const state=await api('/api/post/status');
+    if (target.isConnected) target.innerHTML=postActivityCard(state);
+  } catch {
+    if (target.isConnected) target.textContent='KI-Status zurzeit nicht abrufbar.';
+  }
+  if (target.isConnected) postPoll=setTimeout(()=>pollDashboardActivity(target),5000);
+}
 function postRelevantTasks(item){
-  if (postFilter==='open') return item.tasks.filter(task=>task.status!=='done');
+  if (postFilter==='open'||postFilter==='actionable') return item.tasks.filter(task=>task.status!=='done');
   if (postFilter==='deadlines') return item.tasks.filter(task=>task.status!=='done'&&task.due);
   if (postFilter==='done') return item.tasks.filter(task=>task.status==='done');
   return item.tasks;
@@ -65,13 +176,17 @@ function postOverview(model){
   const {state,counts,items,today,total}=model;
   const configured=state.enabled&&state.configured&&state.approved;
   const actions=configured
-    ?postButton('Prüfanweisungen','prompts')+(state.garlic_ready?postButton('Jetzt abgleichen','sync','','primary'):'')
+    ?(postFilter==='actionable'&&total?postButton('Stapelbearbeitung starten','start-batch','','primary'):'')+
+      postButton('Prüfanweisungen','prompts')+
+      (state.garlic_ready&&state.last_sync?postButton('Alle Dokumente erneut prüfen','recheck'):'')+
+      (state.garlic_ready?postButton('Jetzt abgleichen','sync','','primary'):'')
     :'';
   const tabs=Object.entries(postSections).map(([key,label])=>
     '<button class="post-tab" type="button" aria-pressed="'+(key===postFilter)+'" data-post-command="filter" data-post-value="'+key+'">'+
     E(label)+' <span>'+Number(counts[key]||0)+'</span></button>').join('');
   const rows=items.map(item=>{
     const tasks=postRelevantTasks(item);
+    const cancellation=item.analysis?.type==='invoice'?null:item.analysis?.cancellation;
     const open=tasks.length?tasks.map(task=>'<div class="post-task-label"><strong>'+E(task.title)+'</strong> '+
       badge(postTaskStatus[task.status],task.status==='done'?'neutral':'')+
       (task.due?' <span class="muted tiny">'+postDue(task.due,today)+'</span>':'')+'</div>').join(''):
@@ -79,7 +194,10 @@ function postOverview(model){
     return tr([
       '<strong>'+E(item.title)+'</strong><div class="muted tiny">'+E(postTypes[item.analysis?.type]||'')+'</div>',
       badge(postReview[item.review],['manual','failed'].includes(item.review)?'warn':'neutral'),
-      open,
+      open+(item.analysis?.proposals?.length?'<div class="tiny muted">'+Number(item.analysis.proposals.length)+' Folgeaufgaben zur Freigabe</div>':'')+
+      (cancellation&&['actionable','cancellations','deadlines','all'].includes(postFilter)
+        ?'<div class="post-task-label"><strong>Kündigung prüfen</strong> '+badge(postPriority[cancellation.priority],cancellation.priority==='high'?'warn':'neutral')+
+          ' <span class="muted tiny">'+(cancellation.due?postDue(cancellation.due,today):'Termin offen')+'</span></div>':''),
       item.payment&&!item.paid_at&&item.review==='passed'?'<strong>'+E(postMoney(item.payment))+'</strong><div class="tiny muted">'+postDue(item.payment.due,today)+'</div>':'–',
       postButton('Öffnen','open',item.id)
     ]);
@@ -87,22 +205,94 @@ function postOverview(model){
   const pages=Math.max(1,Math.ceil(total/25));
   const pager=pages>1?'<div class="post-pager">'+(postPage>1?postButton('Zurück','page',postPage-1):'')+
     '<span>Seite '+postPage+' von '+pages+'</span>'+(postPage<pages?postButton('Weiter','page',postPage+1):'')+'</div>':'';
-  return page('Dokumente & Aufgaben','Posteingang, offene Vorgänge und Fristen.',actions)+
-    '<div class="post-health card"><div><strong>KI-Verarbeitung</strong><div class="muted">'+E(postStatusText(state))+'</div></div>'+
-    (state.garlic_ready?badge(state.model,'neutral'):'')+'</div>'+
+  return page('Dokumente & Aufgaben',state.readable_archive
+    ?'Fristen und Vorgänge für alle Dokumente, die das Paperless-Lesekonto abrufen darf.'
+    :'Posteingang, offene Vorgänge und Fristen.',actions)+
+    '<div id="postActivity">'+postActivityCard(state)+'</div>'+
     (configured?'<nav class="post-tabs" aria-label="Posteingangsfilter">'+tabs+'</nav><section class="card post-table">'+
       table(['Dokument','Prüfung','Vorgänge','Zahlung / Fälligkeit',''],rows,empty('◇','Hier ist alles frei','In dieser Ansicht liegen keine Einträge vor.'))+
       pager+'</section>':'');
 }
-function postTaskForm(task){
+function postCancellation(info){
+  const cancellation=info.cancellation;
+  if (!cancellation||info.type==='invoice') return '';
+  const draft='Betreff: Kündigung meines Vertrags [Vertragsnummer]\n\nSehr geehrte Damen und Herren,\n\n'+
+    'hiermit kündige ich meinen Vertrag [Vertragsbezeichnung, Vertragsnummer] zum nächstmöglichen Termin. '+
+    'Bitte bestätigen Sie mir den Eingang der Kündigung und teilen Sie mir das Vertragsende schriftlich mit.\n\nMit freundlichen Grüßen\n[Name]';
+  return '<section class="post-details"><h3>Kündigung prüfen</h3>'+
+    badge(postPriority[cancellation.priority],cancellation.priority==='high'?'warn':'neutral')+
+    '<p>'+(cancellation.due?'Belegter Kündigungstag: '+E(dateDE(cancellation.due)):'Kündigungstermin offen')+'</p>'+
+    '<p>'+E(cancellation.assessment)+'</p>'+
+    (cancellation.draft_recommended
+      ?'<div class="post-form"><label class="post-wide">E-Mail-Entwurf zur Prüfung<textarea readonly rows="8">'+E(draft)+'</textarea></label></div>'+
+        '<p class="muted tiny">Vor Verwendung Vertragsdaten, Empfänger und zulässigen Kündigungsweg prüfen.</p>':'')+
+    '</section>';
+}
+function postTaskForm(task,proposal=false){
   const id=task?.id||'';
-  return '<form data-post-form="task" data-post-task="'+id+'" class="post-form">'+
+  const type=task?.task_type||(Object.hasOwn(postKinds,task?.kind)?task.kind:'other');
+  const draft=task?.draft||{};
+  return '<form data-post-form="task" data-post-task="'+id+'" data-proposal="'+(proposal?'1':'0')+'" class="post-form">'+
+    (proposal?'<input type="hidden" name="task_type" value="'+E(type)+'">':
+      '<label>Aufgabenart<select name="task_type">'+postOptions(postKinds,type)+'</select></label>')+
     '<label>Titel<input name="title" required maxlength="140" value="'+E(task?.title)+'"></label>'+
     '<label>Status<select name="status">'+postOptions(postTaskStatus,task?.status||'open')+'</select></label>'+
     '<label>Priorität<select name="priority">'+postOptions(postPriority,task?.priority||'normal')+'</select></label>'+
     '<label>Frist<input name="due" type="date" value="'+E(task?.due)+'"></label>'+
     '<label class="post-wide">Beschreibung<textarea name="description" maxlength="1000">'+E(task?.description)+'</textarea></label>'+
-    '<div class="post-wide"><button class="btn primary small">Aufgabe speichern</button></div></form>';
+    (id?'':'<fieldset class="post-wide post-correspondence" data-repair-draft'+(type==='repair'?'':' hidden disabled')+'><legend>Korrespondenz</legend>'+
+    '<div class="post-correspondence-fields"><p class="post-wide muted tiny">Der E-Mail-Entwurf wird mit der Aufgabe gespeichert.</p>'+
+    '<label>Firma oder Ansprechpartner<input name="draft_recipient" maxlength="180" value="'+E(draft.recipient)+'"></label>'+
+    '<label>E-Mail-Adresse<input name="draft_email" type="email" maxlength="254" value="'+E(draft.email)+'"></label>'+
+    '<label class="post-wide">Betreff<input name="draft_subject" maxlength="180" value="'+E(draft.subject)+'"></label>'+
+    '<label class="post-wide">Nachricht<textarea name="draft_text" rows="7" maxlength="6000">'+E(draft.text)+'</textarea></label></div></fieldset>')+
+    '<div class="post-wide"><button class="btn primary small">'+(proposal?'Vorschlag freigeben und Aufgabe anlegen':'Aufgabe speichern')+'</button>'+
+    (proposal?' '+postButton('Verwerfen','discard_proposal',type):'')+'</div></form>';
+}
+function postMailPanel(task,doc){
+  const draft=task.draft||{}, mail=task.mail||[];
+  const unread=mail.some(entry=>entry.unread);
+  const pending=mail.some(entry=>entry.state==='pending');
+  const ready=doc.mail_ready&&task.status!=='done'&&!pending;
+  const entries=mail.map(entry=>'<li><div><strong>'+E(entry.direction==='in'?'Empfangen':entry.state==='pending'?'Versandstatus offen':entry.state==='failed'?'Von Gmail abgewiesen':'Gesendet')+
+    '</strong> <span class="muted tiny">'+E(postTime(entry.at))+'</span></div><div>'+E(entry.email)+' · '+E(entry.subject)+'</div>'+
+    '<p>'+E(entry.body)+'</p>'+(entry.attachment?'<span class="tiny muted">Paperless-Dokument angehängt</span>':'')+
+    (ready&&entry.direction==='in'?'<button type="button" class="btn secondary small" data-post-reply="'+entry.id+'" data-email="'+E(entry.email)+
+      '" data-subject="'+E(entry.subject)+'">Antworten</button>':'')+'</li>').join('');
+  return '<section data-post-mail-panel><form data-post-form="correspondence" data-post-task="'+task.id+'" class="post-form">'+
+    '<input type="hidden" name="reply_id">'+
+    '<label>Firma oder Ansprechpartner<input name="recipient" maxlength="180" value="'+E(draft.recipient)+'"></label>'+
+    '<label>E-Mail-Adresse<input name="email" type="email" maxlength="254" value="'+E(draft.email)+'"></label>'+
+    '<label class="post-wide">Betreff<input name="subject" maxlength="180" value="'+E(draft.subject)+'"></label>'+
+    '<label class="post-wide">Nachricht<textarea name="text" rows="7" maxlength="6000">'+E(draft.text)+'</textarea></label>'+
+    '<label class="post-wide post-mail-attach"><input name="attachment" type="checkbox"'+(draft.attachment?' checked':'')+'> Paperless-Dokument anhängen</label>'+
+    '<div class="post-wide post-actions"><button class="btn secondary small" name="action" value="draft">Entwurf speichern</button>'+
+    '<button class="btn primary small" name="action" value="send"'+(ready?'':' disabled')+'>Versand prüfen</button></div></form>'+
+    (!doc.mail_ready?'<p class="muted tiny">Gmail-Versand ist derzeit nicht eingerichtet.</p>':'')+
+    (pending?'<p class="notice info">Versandstatus offen. HOM prüft Gmail, bevor ein neuer Versand möglich ist.</p>':'')+
+    (doc.mail_error?'<p class="muted tiny">'+E(doc.mail_error)+'</p>':'')+
+    '<div class="post-details"><div class="post-mail-heading"><h3>Verlauf</h3><div class="post-actions">'+
+    (doc.mail_ready&&mail.length?postButton('Gmail abgleichen','mail_sync',task.id):'')+
+    (unread?postButton('Als gelesen markieren','mail_read',task.id):'')+'</div></div>'+
+    (entries?'<ol class="post-mail-timeline">'+entries+'</ol>':'<p class="muted">Versand und Antworten erscheinen hier.</p>')+
+    (doc.mail_ready?'<details class="post-details"><summary>Gmail-Nachricht zuordnen</summary>'+
+      '<form data-post-form="correspondence" data-post-task="'+task.id+'" class="post-form"><label class="post-wide">'+
+      'Message-ID aus Gmail „Original anzeigen“<input name="message_id" maxlength="254" required></label>'+
+      '<div><button class="btn secondary small" name="action" value="link">Nachricht zuordnen</button></div></form></details>':'')+
+    '</div></section>';
+}
+function postTaskPanel(task,doc){
+  const selected=postMailTask?.doc===doc.id&&postMailTask.task===task.id;
+  const unread=task.mail?.some(entry=>entry.unread);
+  const mailTab=selected?postMailTask.tab==='mail':task.task_type==='repair'||Boolean(task.mail?.length);
+  return '<details class="post-details"'+(selected||!postMailTask&&task.task_type==='repair'?' open':'')+'>'+
+    '<summary>'+E(task.title)+' '+badge(unread?'Neue Antwort':postTaskStatus[task.status],unread?'warn':'neutral')+
+    (task.due?' <span class="muted tiny">'+dateDE(task.due)+'</span>':'')+'</summary>'+
+    '<div data-post-task-panel="'+task.id+'"><div class="post-mail-tabs" aria-label="Aufgabenansicht">'+
+    '<button type="button" data-post-tab="task" aria-pressed="'+!mailTab+'">Aufgabe</button>'+
+    '<button type="button" data-post-tab="mail" aria-pressed="'+mailTab+'">Korrespondenz</button></div>'+
+    '<div data-post-tab-content="task"'+(mailTab?' hidden':'')+'>'+postTaskForm(task)+'</div>'+
+    '<div data-post-tab-content="mail"'+(mailTab?'':' hidden')+'>'+postMailPanel(task,doc)+'</div></div></details>';
 }
 function postPaymentForm(doc){
   const value=doc.payment;
@@ -115,6 +305,22 @@ function postPaymentForm(doc){
     '<label>Rechnungsdatum<input name="invoice_date" type="date" value="'+E(doc.analysis?.invoice_date)+'"></label>'+
     '<label>Fälligkeit<input name="due" type="date" value="'+E(value?.due)+'"></label>'+
     '<div class="post-wide"><button class="btn primary small">Zahlungsdaten bestätigen</button></div></form>';
+}
+function postBatchControls(changeable,alreadyPassed){
+  if (!postBatch) return '';
+  const {ids,index}=postBatch;
+  const last=index===ids.length-1;
+  const confirmLabel=last?'Prüfung bestätigen und Stapel beenden':'Prüfung bestätigen und weiter';
+  return '<div class="card post-batch-bar"><div><strong>Stapelbearbeitung</strong> <span class="muted">Dokument '+
+    (index+1)+' von '+ids.length+'</span></div><div class="post-actions">'+
+    postButton(last?'Stapel beenden':'Überspringen','skip-batch')+
+    (changeable?postButton(confirmLabel,'approve',alreadyPassed?'passed':'','primary'):'')+'</div></div>';
+}
+function postPreview(doc){
+  const url='/api/post/documents/'+doc.id+'/preview';
+  return '<section class="card post-preview"><div class="post-preview-heading"><h2>Dokumentvorschau</h2>'+
+    '<a class="inline-link" href="'+url+'" target="_blank" rel="noopener noreferrer">PDF in neuem Tab</a></div>'+
+    '<iframe title="Paperless-Dokumentvorschau" src="'+url+'" referrerpolicy="no-referrer"></iframe></section>';
 }
 function postDetail(doc){
   const info=doc.analysis||{};
@@ -134,22 +340,32 @@ function postDetail(doc){
     E(entry.event==='task_upsert'?postKinds[entry.detail]:entry.detail)])).join('');
   const actions=postButton('Zur Übersicht','back')+
     '<a class="btn primary small" href="'+E(doc.url)+'" target="_blank" rel="noopener noreferrer">Original in Paperless ↗</a>';
-  return page(E(doc.title),'Paperless-Dokument '+doc.id,actions)+
-    '<div class="post-status-grid">'+[['Dokumentenprüfung',postReview[doc.review]],['Vorgang',taskState],['Archiv',postArchive[doc.archive]]]
-      .map(([label,text])=>'<div class="card"><div class="muted tiny">'+E(label)+'</div><strong>'+E(text)+'</strong></div>').join('')+
-    '</div><div class="dashboard-grid"><section class="card"><h2>Dokumentenprüfung</h2>'+
+  const reviewCard='<section class="card"><h2>Dokumentenprüfung</h2>'+
       (doc.issue?'<p class="notice error">'+E(doc.issue)+'</p>':'')+
       (info.summary?'<p>'+E(info.summary)+'</p>':'')+
       (info.review_note?'<p class="muted">'+E(info.review_note)+'</p>':'')+
+      postCancellation(info)+
+      (info.section_deadlines?.length?'<h3>Fristen aus der Abschnittsprüfung</h3><ul>'+
+        info.section_deadlines.map(item=>'<li>'+E(dateDE(item.due))+' · '+E(item.description)+'</li>').join('')+'</ul>':'')+
       '<dl class="post-fields">'+fields.filter(([,value])=>value).map(([label,value])=>'<dt>'+E(label)+'</dt><dd>'+E(value)+'</dd>').join('')+'</dl>'+
       '<div class="post-actions">'+(doc.review!=='running'?postButton('Erneut prüfen','retry'):'')+
-      (changeable&&doc.review!=='passed'?postButton('Prüfung bestätigen','approve'):'')+
+      (doc.review==='passed'&&info.type?postButton('Paperless-Titel aktualisieren','rename'):'')+
+      (changeable&&!postBatch&&doc.review!=='passed'?postButton('Prüfung bestätigen','approve'):'')+
       (payment&&!doc.paid_at&&doc.review==='passed'?postButton('Als bezahlt markieren','paid','','primary'):'')+'</div>'+
       (changeable&&!doc.paid_at?'<details class="post-details"><summary>Zahlungsdaten bearbeiten</summary>'+postPaymentForm(doc)+'</details>':'')+
-    '</section><section class="card"><h2>Aufgaben</h2>'+
-      doc.tasks.map(task=>'<details class="post-details"><summary>'+E(task.title)+' '+badge(postTaskStatus[task.status],'neutral')+
-        (task.due?' <span class="muted tiny">'+dateDE(task.due)+'</span>':'')+'</summary>'+postTaskForm(task)+'</details>').join('')+
-      '<details class="post-details"><summary>Aufgabe anlegen</summary>'+postTaskForm()+'</details></section></div>'+
+    '</section>';
+  const taskCard=    '<section class="card"><h2>Aufgaben</h2>'+
+      (changeable&&info.proposals?.length?'<h3>Vorschläge zur Freigabe</h3>'+
+        info.proposals.map(task=>'<details class="post-details"><summary>'+E(postKinds[task.kind])+'</summary>'+
+          postTaskForm({...task,title:postKinds[task.kind]},true)+'</details>').join(''):'')+
+      doc.tasks.map(task=>postTaskPanel(task,doc)).join('')+
+      '<details class="post-details"><summary>Aufgabe anlegen</summary>'+postTaskForm()+'</details></section>';
+  return page(E(doc.title),'Paperless-Dokument '+doc.id,actions)+
+    postBatchControls(changeable,doc.review==='passed')+
+    '<div class="post-status-grid">'+[['Dokumentenprüfung',postReview[doc.review]],['Vorgang',taskState],['Archiv',postArchive[doc.archive]]]
+      .map(([label,text])=>'<div class="card"><div class="muted tiny">'+E(label)+'</div><strong>'+E(text)+'</strong></div>').join('')+
+    '</div><div class="post-review-layout">'+postPreview(doc)+
+    '<div class="post-review-content">'+(doc.tasks.length?taskCard+reviewCard:reviewCard+taskCard)+'</div></div>'+
     '<section class="card post-history"><h2>Bearbeitungshistorie</h2>'+
     table(['Zeitpunkt','Bearbeitet von','Änderung','Details'],history?[history]:[],empty('◇','Noch keine Änderungen',''))+'</section>';
 }
@@ -170,61 +386,156 @@ async function renderPost(loading=true){
     // Avoid losing keyboard focus during a background refresh.
     if (loading||!root.contains(document.activeElement)) {
       root.innerHTML=postMode==='prompts'?postPrompts(model):postMode==='detail'?postDetail(model):postOverview(model);
+    } else if (postMode==='overview'&&$('postActivity')) {
+      $('postActivity').innerHTML=postActivityCard(model.state);
     }
     if (postMode==='overview') postPoll=setTimeout(()=>renderPost(false),12000);
   } catch (err) {
     if (view!=='post'||request!==postRequest) return;
-    root.innerHTML='<div class="notice error">'+E(err.message)+'</div>'+postButton('Zur Übersicht','back');
+    root.innerHTML=postBatchControls(false,false)+'<div class="notice error">'+E(err.message)+'</div>'+
+      postButton('Zur Übersicht','back');
   }
 }
+async function startPostBatch(id){
+  clearTimeout(postPoll);
+  const request=++postRequest;
+  const {ids}=await api('/api/post/review-batch');
+  if (view!=='post'||request!==postRequest) return;
+  const index=id===null?0:ids.indexOf(id);
+  if (index<0) {
+    notify('Dieser Vorgang steht nicht mehr unter „Zu bearbeiten“.');
+    postId=id;
+    postMode='detail';
+    return;
+  }
+  if (!ids.length) return;
+  postBatch={ids,index};
+  postId=ids[index];
+  postMode='detail';
+}
+function advancePostBatch(){
+  if (++postBatch.index<postBatch.ids.length) {
+    postId=postBatch.ids[postBatch.index];
+    window.scrollTo(0,0);
+    return;
+  }
+  postBatch=null;
+  postMailTask=null;
+  postPage=1;
+  postMode='overview';
+  notify('Ende des Stapels erreicht.');
+}
 async function postChange(change){
-  await api('/api/post/documents/'+postId,{method:'PATCH',body:JSON.stringify(change)});
-  notify('Änderung gespeichert.');
+  const result=await api('/api/post/documents/'+postId,{method:'PATCH',body:JSON.stringify(change)});
+  refreshPostBadge();
+  notify(result?.notice||'Änderung gespeichert.');
+}
+async function postCorrespondence(task,fields){
+  postMailTask={doc:postId,task:Number(task),tab:'mail'};
+  const result=await api('/api/post/documents/'+postId+'/tasks/'+task+'/correspondence',{
+    method:'POST',body:JSON.stringify(fields)
+  });
+  notify(result.notice);
+  refreshPostBadge();
 }
 document.addEventListener('click',async event=>{
+  if (view!=='post') return;
+  const tab=event.target.closest('[data-post-tab]');
+  if (tab) {
+    const panel=tab.closest('[data-post-task-panel]');
+    postMailTask={doc:postId,task:Number(panel.dataset.postTaskPanel),tab:tab.dataset.postTab};
+    for (const button of panel.querySelectorAll('[data-post-tab]')) button.setAttribute('aria-pressed',String(button===tab));
+    for (const content of panel.querySelectorAll('[data-post-tab-content]')) content.hidden=content.dataset.postTabContent!==tab.dataset.postTab;
+    return;
+  }
+  const reply=event.target.closest('[data-post-reply]');
+  if (reply) {
+    const {elements}=reply.closest('[data-post-mail-panel]').querySelector('form[data-post-form]');
+    elements.email.value=reply.dataset.email;
+    elements.subject.value=('Re: '+reply.dataset.subject.replace(/^(?:re|aw):\s*/i,'')).slice(0,180);
+    elements.reply_id.value=reply.dataset.postReply;
+    elements.text.value='';
+    elements.text.focus();
+    return;
+  }
   const button=event.target.closest('[data-post-command]');
-  if (!button||view!=='post'||button.disabled) return;
+  if (!button||view!=='post'||button.disabled||postBusy) return;
   const {postCommand:command,postValue:value}=button.dataset;
   button.disabled=true;
+  postBusy=true;
   try {
     if (command==='filter') {postFilter=value;postPage=1;}
     if (command==='page') postPage=Number(value);
-    if (command==='open') {postId=Number(value);postMode='detail';}
-    if (command==='back') postMode='overview';
+    if (command==='start-batch'||command==='open'&&postFilter==='actionable')
+      await startPostBatch(command==='open'?Number(value):null);
+    else if (command==='open') {postId=Number(value);postMode='detail';}
+    if (command==='skip-batch'&&postBatch) advancePostBatch();
+    if (command==='back') {postBatch=null;postMode='overview';}
     if (command==='prompts') postMode='prompts';
     if (command==='sync') {
       await api('/api/post/sync',{method:'POST'});
       notify('Abgleich gestartet.');
     }
-    if (['retry','approve','paid'].includes(command)) {
-      if (command==='paid'&&!confirm('Ist dieser Betrag tatsächlich bereits bezahlt?')) return;
-      if (command==='approve'&&!confirm('Habt Ihr das Original geprüft und erforderliche Aufgaben erfasst? Unsichere Zahlungsdaten werden verworfen.')) return;
-      await postChange({action:command});
+    if (command==='recheck') {
+      const result=await api('/api/post/recheck',{method:'POST'});
+      notify(result.queued?result.queued+' Dokumente für die Nachprüfung vorgemerkt.':'Keine zusätzlichen Dokumente vorgemerkt.');
     }
-    await renderPost();
-  } catch (err) { notify(err.message,true); }
-  finally { button.disabled=false; }
+    if (['retry','approve','paid','rename'].includes(command)) {
+      if (command==='paid'&&!confirm('Ist dieser Betrag tatsächlich bereits bezahlt?')) return;
+      if (command==='approve'&&value!=='passed'&&!confirm('Habt Ihr das Original geprüft und erforderliche Aufgaben erfasst? Unsichere Zahlungsdaten werden verworfen.')) return;
+      const batch=postBatch;
+      await postChange({action:command});
+      if (command==='approve'&&batch&&batch===postBatch) advancePostBatch();
+    }
+    if (command==='mail_sync'||command==='mail_read') await postCorrespondence(value,{action:command.slice(5)});
+    if (command==='discard_proposal') await postChange({action:'discard_proposal',task_type:value});
+    if (view==='post') await renderPost();
+  } catch (err) {
+    notify(err.message,true);
+    if (view==='post'&&postMode==='overview') await renderPost(false);
+  }
+  finally { button.disabled=false; postBusy=false; }
 });
 document.addEventListener('submit',async event=>{
   const form=event.target;
   const kind=form.dataset.postForm;
   if (!kind||view!=='post') return;
   event.preventDefault();
-  const button=form.querySelector('button');
-  if (button.disabled) return;
+  const button=event.submitter||form.querySelector('button');
+  if (button.disabled||postBusy) return;
   button.disabled=true;
+  postBusy=true;
   try {
     const values=Object.fromEntries(new FormData(form));
     if (kind==='prompts') {
       await api('/api/post/prompts',{method:'PATCH',body:JSON.stringify(values)});
       notify('Prüfanweisungen gespeichert.');
     }
-    if (kind==='task') await postChange({...values,action:'task',task_id:form.dataset.postTask?Number(form.dataset.postTask):undefined});
+    if (kind==='correspondence') {
+      const action=button.value;
+      if (action==='send') {
+        if (!values.email?.trim()||!values.subject?.trim()||!values.text?.trim()) {
+          notify('Bitte E-Mail-Adresse, Betreff und Nachricht angeben.',true);
+          return;
+        }
+        if (!confirm('E-Mail an '+values.email+' senden?\n\nBetreff: '+values.subject+'\n'+
+          (values.attachment?'Der Paperless-Beleg wird angehängt.':'Versand ohne Anhang.'))) return;
+      }
+      await postCorrespondence(form.dataset.postTask,{...values,action,attachment:values.attachment==='on',
+        reply_id:values.reply_id?Number(values.reply_id):undefined});
+    }
+    if (kind==='task') await postChange({...values,action:'task',proposal:form.dataset.proposal==='1',
+      task_id:form.dataset.postTask?Number(form.dataset.postTask):undefined});
     if (kind==='payment') {
       if (!confirm('Habt Ihr Betrag, Empfänger und Fälligkeit im Original geprüft?')) return;
       await postChange({...values,action:'payment',amount_cents:Math.round(Number(values.amount)*100)});
     }
-    await renderPost();
+    if (view==='post') await renderPost();
   } catch (err) { notify(err.message,true); }
-  finally { button.disabled=false; }
+  finally { button.disabled=false; postBusy=false; }
+});
+document.addEventListener('change',event=>{
+  if (event.target.name!=='task_type'||event.target.form?.dataset.postForm!=='task') return;
+  const draft=event.target.form.querySelector('[data-repair-draft]');
+  if (draft) draft.disabled=draft.hidden=event.target.value!=='repair';
 });

@@ -28,6 +28,12 @@ function createClient(config=process.env,send=globalThis.fetch){
   const release=ids(config.HOM_PAPERLESS_RELEASE_TAG_ID);
   const categories=ids(config.HOM_PAPERLESS_CATEGORY_TAG_IDS);
   const workflowTag=ids(config.HOM_POST_TAG_ID);
+  const readableWorkflow=config.HOM_POST_SCOPE==='readable';
+  const invoiceType=ids(config.HOM_POST_INVOICE_TYPE_ID);
+  const invoiceTags=ids(config.HOM_POST_INVOICE_TAG_IDS);
+  const writeInvoiceMetadata=config.HOM_POST_WRITE_INVOICE_METADATA==='1'&&invoiceType.length===1&&invoiceTags.length>0;
+  const writeTitles=config.HOM_POST_WRITE_TITLES==='1'||writeInvoiceMetadata;
+  const titleTemplate=config.HOM_POST_TITLE_TEMPLATE||'{date} {type} {sender} {reference}';
   let base,configError='';
   if(raw){
     try{base=new URL(raw);}catch{configError='Ungültige Paperless-Serveradresse.';}
@@ -48,7 +54,9 @@ function createClient(config=process.env,send=globalThis.fetch){
   // Bei jeder Änderung muss erneut eine bekannte private Dokument-ID negativ getestet werden.
   function fingerprint(){
     if(!ready)return null;
-    return crypto.createHash('sha256').update(JSON.stringify([base.origin,token,release[0],categories.slice().sort((a,b)=>a-b)])).digest('hex');
+    const permissions=[base.origin,token,release[0],categories.slice().sort((a,b)=>a-b)];
+    if(readableWorkflow) permissions.push('readable-workflow');
+    return crypto.createHash('sha256').update(JSON.stringify(permissions)).digest('hex');
   }
   function status(){return {provider:'Paperless-ngx',configured:ready,read_only:true,release_tag_configured:release.length===1,categories_configured:categories.length>0,configuration_error:configError||null};}
   function requireReady(){
@@ -59,18 +67,21 @@ function createClient(config=process.env,send=globalThis.fetch){
     if(params)for(const [k,v] of Object.entries(params))url.searchParams.set(k,String(v));
     return url;
   }
-  async function request(path,params){
+  async function request(path,params,patch){
     requireReady();
     let resp;
     try{
       resp=await send(pathUrl(path,params),{
-        headers:{Authorization:'Token '+token,Accept:'application/json'},
+        headers:{Authorization:'Token '+token,Accept:'application/json',...(patch?{'Content-Type':'application/json'}:{})},
+        ...(patch?{method:'PATCH',body:JSON.stringify(patch)}:{}),
         redirect:'error',signal:AbortSignal.timeout(8000)
       });
     }catch{throw error('Paperless ist zurzeit nicht erreichbar.',502);}
-    if(resp.status===401||resp.status===403)throw error('Paperless verweigert den Lesezugriff. Archivberechtigungen prüfen.',502);
+    if(resp.status===401||resp.status===403)throw error(patch?
+      'Paperless verweigert dem HOM-Dienstkonto den Schreibzugriff (HTTP '+resp.status+').':
+      'Paperless verweigert den Lesezugriff. Archivberechtigungen prüfen.',502);
     if(resp.status===404)throw error('Dokument im Archiv nicht gefunden.',404);
-    if(!resp.ok)throw error('Paperless lieferte einen Fehler.',502);
+    if(!resp.ok)throw error(patch?'Paperless hat die Änderung abgelehnt (HTTP '+resp.status+').':'Paperless lieferte einen Fehler.',502);
     return resp;
   }
   async function limited(resp,max){
@@ -87,8 +98,8 @@ function createClient(config=process.env,send=globalThis.fetch){
     }finally{reader.releaseLock();}
     return Buffer.concat(chunks);
   }
-  async function json(path,params){
-    const resp=await request(path,params);
+  async function json(path,params,patch){
+    const resp=await request(path,params,patch);
     try{return JSON.parse((await limited(resp,2*1024*1024)).toString('utf8'));}
     catch(e){if(e?.status)throw e;throw error('Ungültige Antwort des Dokumentenarchivs.',502);}
   }
@@ -116,8 +127,15 @@ function createClient(config=process.env,send=globalThis.fetch){
     return publicDocument(doc);
   }
   async function preview(id){
-    const safe=await document(id); // Bei jedem Abruf erneut Berechtigung und Tags prüfen
-    const response=await request('/api/documents/'+safe.id+'/preview/');
+    const safe=await document(id);
+    return readPreview(safe.id);
+  }
+  async function workflowPreview(doc){
+    if(!workflowAllowed(doc))throw error('Dokument nicht für den HOM-Posteingang freigegeben.',403);
+    return readPreview(doc.id);
+  }
+  async function readPreview(id){
+    const response=await request('/api/documents/'+positiveId(id)+'/preview/');
     const type=(response.headers.get('content-type')||'').split(';')[0].trim().toLowerCase();
     if(type!=='application/pdf')throw error('Die Paperless-Vorschau ist kein PDF.',502);
     const len=Number(response.headers.get('content-length')||0);
@@ -148,13 +166,14 @@ function createClient(config=process.env,send=globalThis.fetch){
   }
   function workflowAllowed(doc){
     const tags=Array.isArray(doc?.tags)?doc.tags.map(Number):[];
-    return Boolean(workflowScope()&&tags.includes(release[0])&&tags.includes(workflowTag[0])&&
+    return Boolean(workflowScope()&&(readableWorkflow||tags.includes(release[0])&&tags.includes(workflowTag[0]))&&
       Number.isSafeInteger(Number(doc?.id))&&Number(doc.id)>0);
   }
-  async function workflowPage(page){
+  async function workflowPage(page,newestFirst=false){
     if(!workflowScope())throw error('Paperless-Posteingang noch nicht eingerichtet.',503);
     const answer=await json('/api/documents/',{
-      page,page_size:25,ordering:'id',tags__id__all:[release[0],workflowTag[0]].join(','),
+      page,page_size:readableWorkflow?100:25,ordering:newestFirst?'-id':'id',
+      ...(readableWorkflow?{}:{tags__id__all:[release[0],workflowTag[0]].join(',')}),
       fields:'id,title,modified,tags,created,correspondent,document_type,original_file_name,archived_file_name'
     });
     if(!Array.isArray(answer.results)||!(answer.next===null||typeof answer.next==='string'))
@@ -167,16 +186,75 @@ function createClient(config=process.env,send=globalThis.fetch){
     return {correspondent:doc.correspondent??null,document_type:doc.document_type??null,
       has_file:Boolean(doc.original_file_name||doc.archived_file_name)};
   }
-  async function workflowDocument(id){
-    const documentId=positiveId(id);
-    const doc=await json('/api/documents/'+documentId+'/');
+  function workflowDetails(doc,documentId){
     if(Number(doc.id)!==documentId||!workflowAllowed(doc))throw error('Dokument nicht für den HOM-Posteingang freigegeben.',403);
     return {
       ...publicDocument(doc),modified:String(doc.modified||''),content:typeof doc.content==='string'?doc.content:'',
+      tags:Array.isArray(doc.tags)?doc.tags.map(Number):[],
       ...workflowMetadata(doc),
       url:new URL('/documents/'+documentId+'/details',browserBase||base).href
     };
   }
-  return {status,fingerprint,search,document,preview,privateProbe,workflowScope,workflowPage,workflowDocument};
+  async function workflowDocument(id){
+    const documentId=positiveId(id);
+    return workflowDetails(await json('/api/documents/'+documentId+'/'),documentId);
+  }
+  async function applyInvoiceMetadata(doc,data,stillCurrent,{requireExistingType=false}={}){
+    if(!writeTitles) return {...doc,naming_note:'Automatische Titeländerung ist deaktiviert.'};
+    if(!canName(doc)) return {...doc,naming_note:'Paperless-Dokument ist für die Rückschreibung nicht freigegeben.'};
+    if(requireExistingType&&doc.document_type!==invoiceType[0]||!data.sender||!data.invoice_date||!data.invoice_number)
+      return {...doc,naming_note:'Für den Rechnungstitel fehlen eindeutig belegte Angaben.'};
+    const patch={};
+    const title=makeTitle(data.invoice_date,'Rechnung',data.sender,data.invoice_number);
+    if(doc.title!==title) patch.title=title;
+    if(writeInvoiceMetadata&&doc.created!==data.invoice_date) patch.created=data.invoice_date;
+    if(writeInvoiceMetadata&&!doc.document_type) patch.document_type=invoiceType[0];
+    if(writeInvoiceMetadata&&invoiceTags.some(tag=>!doc.tags.includes(tag))) patch.tags=[...new Set([...doc.tags,...invoiceTags])];
+    if(writeInvoiceMetadata&&!doc.correspondent){
+      try{
+        const list=await json('/api/correspondents/',{name__iexact:data.sender,page_size:2});
+        const matches=list.results?.filter(item=>item.name?.toLowerCase()===data.sender.toLowerCase());
+        if(!list.next&&matches?.length===1) patch.correspondent=positiveId(matches[0].id,'Korrespondent');
+      }catch(err){
+        if(!err.status) throw err;
+      }
+    }
+    if(!Object.keys(patch).length) return {...doc,naming_note:'Titel und Rechnungsmetadaten sind bereits aktuell.'};
+    const result=await patchDocument(doc,patch,stillCurrent);
+    if(result?.naming_note&&result.title===doc.title&&patch.title&&Object.keys(patch).length>1)
+      return patchDocument(doc,{title:patch.title},stillCurrent);
+    return result;
+  }
+  function canName(doc){
+    return workflowAllowed(doc)&&(doc.tags.includes(release[0])||doc.tags.includes(workflowTag[0]));
+  }
+  function makeTitle(date,type,sender,reference){
+    const fields={date,type,sender,reference};
+    return titleTemplate.replace(/\{(date|type|sender|reference)\}/g,(_,key)=>fields[key]||'')
+      .replace(/\s+/g,' ').trim().slice(0,180);
+  }
+  async function applyDocumentTitle(doc,data,type,stillCurrent){
+    if(!writeTitles) return {...doc,naming_note:'Automatische Titeländerung ist deaktiviert.'};
+    if(!canName(doc)) return {...doc,naming_note:'Paperless-Dokument ist für die Rückschreibung nicht freigegeben.'};
+    if(!type||!data.sender||!data.subject||!doc.created||data.type==='other')
+      return {...doc,naming_note:'Absender, Dokumenttyp, Datum oder belegter Betreff fehlt.'};
+    const title=makeTitle(doc.created,type,data.sender,data.subject);
+    if(!title||title===doc.title) return {...doc,naming_note:'Titel ist bereits aktuell.'};
+    return patchDocument(doc,{title},stillCurrent);
+  }
+  async function patchDocument(doc,patch,stillCurrent){
+    const latest=await workflowDocument(doc.id);
+    if(latest.modified!==doc.modified||latest.content!==doc.content||!stillCurrent()) return null;
+    try {
+      const response=await json('/api/documents/'+doc.id+'/',undefined,patch);
+      const saved=workflowDetails(response,doc.id);
+      return patch.title&&saved.title!==patch.title?
+        {...saved,naming_note:'Paperless hat den angeforderten Titel nicht übernommen.'}:saved;
+    } catch(err) {
+      if(!err.status) throw err;
+      return {...doc,naming_note:'Paperless konnte die Titeländerung nicht bestätigen ('+err.message+')'};
+    }
+  }
+  return {status,fingerprint,search,document,preview,privateProbe,workflowScope,workflowPage,workflowDocument,workflowPreview,readableWorkflow,applyInvoiceMetadata,applyDocumentTitle};
 }
 module.exports={createClient,positiveId,PRIVATE_HOST};

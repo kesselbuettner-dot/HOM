@@ -24,3 +24,63 @@ test('Hausname und Benutzerverwaltung sind im Frontend sichtbar',()=>{
  vm.runInContext("account.role='user'",ctx);
  assert.match(vm.runInContext('usersPage()',ctx),/Kein Zugriff/);
 });
+
+test('Post-Stapel zeigt das PDF und wechselt erst nach erfolgreicher Bestätigung',async()=>{
+ const ctx=pageRender();
+ const listeners={};
+ Object.assign(ctx,{
+  clearTimeout(){},setTimeout(){},window:{scrollTo(){}},confirm:()=>true,
+  document:{addEventListener:(type,handler)=>{listeners[type]=handler;}}
+ });
+ vm.runInContext(fs.readFileSync(path.join(__dirname,'..','public','post-ui.js'),'utf8'),ctx);
+ vm.runInContext(`
+  view='post';
+  notify=()=>{};
+  refreshPostBadge=()=>{};
+  let rejectApproval=true;
+  const changes=[];
+  api=async (url,options)=>{
+    if (url==='/api/post/review-batch') return {ids:[101,102,103]};
+    if (url.startsWith('/api/post?')) return {state:{},counts:{},items:[],total:0};
+    const id=Number(url.split('/').at(-1));
+    if (options?.method==='PATCH') {
+      if (rejectApproval) throw new Error('Konflikt');
+      changes.push({id,...JSON.parse(options.body)});
+      return {ok:true};
+    }
+    return {id,title:'Testdokument',review:'passed',tasks:[],history:[]};
+  };
+ `,ctx);
+ async function click(command,value=''){
+  const button={dataset:{postCommand:command,postValue:value}};
+  await listeners.click({target:{closest:selector=>selector==='[data-post-command]'?button:null}});
+ }
+ const html=()=>vm.runInContext('root.innerHTML',ctx);
+ await click('open','102');
+ assert.match(html(),/Dokument 2 von 3/);
+ assert.match(html(),/src="\/api\/post\/documents\/102\/preview"/);
+ await click('approve','passed');
+ assert.match(html(),/Dokument 2 von 3/);
+ vm.runInContext('rejectApproval=false',ctx);
+ await click('approve','passed');
+ assert.match(html(),/Dokument 3 von 3/);
+ assert.match(html(),/src="\/api\/post\/documents\/103\/preview"/);
+ await click('skip-batch');
+ assert.match(html(),/Dokumente & Aufgaben/);
+ assert.equal(vm.runInContext('JSON.stringify(changes)',ctx),'[{"id":102,"action":"approve"}]');
+});
+
+test('Die Korrespondenz liegt direkt neben dem Dokument und maskiert Mail-Inhalte',()=>{
+ const ctx=pageRender();
+ ctx.document.addEventListener=()=>{};
+ vm.runInContext(fs.readFileSync(path.join(__dirname,'..','public','post-ui.js'),'utf8'),ctx);
+ const html=vm.runInContext(`postDetail({id:12,title:'Beleg',review:'passed',history:[],mail_ready:true,
+   tasks:[{id:7,title:'Reparatur',task_type:'repair',status:'open',mail:[
+    {id:9,direction:'in',email:'service@example.test',subject:'Angebot',body:'<script>test</script>',unread:1}
+   ]}]})`,ctx);
+ assert.match(html,/Dokumentvorschau/);
+ assert.match(html,/Versand pr\u00fcfen/);
+ assert.match(html,/Neue Antwort/);
+ assert.match(html,/&lt;script&gt;test&lt;\/script&gt;/);
+ assert.doesNotMatch(html,/<script>test<\/script>/);
+});

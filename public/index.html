@@ -16,7 +16,7 @@
       <button data-nav="households"><span>♙</span> Haushalte</button>
       <button data-nav="meters"><span>◉</span> Zähler & Stände</button>
       <button data-nav="tariffs"><span>≋</span> Tarife</button>
-      <button data-nav="post" id="navPost" hidden><span>✉</span> Dokumente & Aufgaben</button>
+      <button data-nav="post" id="navPost" hidden><span aria-hidden="true">✉</span> Dokumente & Aufgaben <b id="navPostCount" class="post-nav-count" aria-hidden="true" hidden></b></button>
       <button data-nav="invoices"><span>▤</span> Rechnungen</button>
       <button data-nav="payments"><span>◎</span> Abschläge</button>
       <div class="side-label side-group">AUSWERTUNG</div>
@@ -27,6 +27,7 @@
       <button data-nav="profile"><span>♙</span> Mein Konto</button>
       <button data-nav="users" id="navUsers" hidden><span>♧</span> Benutzerverwaltung</button>
       <button data-nav="settings" id="navSettings" hidden><span>⚙</span> Hauseinstellungen</button>
+      <button data-nav="ki" id="navKi" hidden>KI-Warteschlange</button>
     </nav>
     <form class="logout-form" action="/logout" method="post"><button class="logout-button" type="submit">⇥&nbsp; Abmelden</button></form>
     <div class="sidebar-bottom"><span class="live-dot"></span> Im privaten Heimnetz <small>Keine Cloud · SQLite</small></div>

@@ -61,3 +61,19 @@ test('Dokumente ohne erforderlichen Tag werden trotz API-Zugriff nicht freigegeb
  await assert.rejects(client.document(13),{status:403});
  protectedAllowed=false;
 });
+test('Der freigegebene Altbestand erweitert nur den Posteingang und respektiert das Dienstkonto',async()=>{
+ const plain={...normal,tags:[]};
+ const config={...cfg,HOM_POST_TAG_ID:'81'};
+ const archive=createClient({...config,HOM_POST_SCOPE:'readable'},async(url)=>{
+   if(url.pathname==='/api/documents/') {
+     assert.equal(url.searchParams.has('tags__id__all'),false);
+     return Response.json({results:[plain],next:null});
+   }
+   return url.pathname==='/api/documents/12/'?Response.json(plain):new Response(null,{status:403});
+ });
+ assert.notEqual(archive.fingerprint(),createClient(config,mock).fingerprint());
+ assert.equal((await archive.workflowPage(1)).documents[0].id,12);
+ assert.equal((await archive.workflowDocument(12)).id,12);
+ await assert.rejects(archive.workflowDocument(13),{status:502});
+ await assert.rejects(archive.document(12),{status:403});
+});
