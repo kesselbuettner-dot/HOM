@@ -373,3 +373,29 @@ test('Beleg-Adressen werden aus OCR vorgeschlagen und bleiben bei Mehrdeutigkeit
   assert.equal(documentMailContacts('E-Mail: eins@example.test\nE-Mail: zwei@example.test').suggested,null);
   assert.equal(documentMailContacts('Automatisch: no-reply@example.test').options.length,0);
 });
+
+test('Dokumentenautomatik lässt sich pausieren, während manueller Abgleich erhalten bleibt',async t=>{
+  const {DatabaseSync}=require('node:sqlite');
+  const {createWorkflow}=require('../src/post');
+  const db=new DatabaseSync(':memory:');
+  t.after(()=>db.close());
+  let scans=0;
+  const options={db,atomic:fn=>fn(),paperless:{
+    workflowScope:()=> 'tests',
+    async workflowPage(){scans++;return {documents:[],next:false};}
+  },approved:()=>true,config:{HOM_POST_ENABLED:'1'},garlic:{ready:true}};
+  const workflow=createWorkflow(options);
+  const saved=[];
+  workflow.setAutomatic(false,value=>saved.push(value));
+  workflow.start();
+  assert.deepEqual(saved,[false]);
+  assert.equal(scans,0);
+  assert.equal(workflow.status().enabled,true);
+  assert.equal(workflow.status().automatic,false);
+  await workflow.sync();
+  assert.ok(scans>0);
+  const restored=createWorkflow({...options,automaticOverride:saved[0]});
+  restored.start();
+  assert.equal(restored.status().automatic,false);
+  assert.equal(restored.status().enabled,true);
+});

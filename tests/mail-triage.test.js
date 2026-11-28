@@ -186,3 +186,36 @@ test('Ein Lauf verschiebt mehr als acht klare, ungelesene Kampagnen in die Werbe
   assert.equal(everything.at(-1).folder,'INBOX');
   assert.equal(triage.status().fastMoved,12);
 });
+
+test('Gmail-Automatik startet in Vorschau und der gespeicherte Schalter kann sie pausieren',async t=>{
+  const db=new DatabaseSync(':memory:');
+  const dir=mkdtempSync(join(tmpdir(),'hom-automatic-mail-'));
+  const secret=join(dir,'password');
+  writeFileSync(secret,'synthetic');
+  t.after(()=>{db.close();rmSync(dir,{recursive:true,force:true});});
+  const changes=[];
+  let logins=0;
+  const config={HOM_MAIL_MODE:'off',HOM_MAIL_USER:'hom@example.test',HOM_MAIL_PASSWORD_FILE:secret};
+  const options={db,config,garlic:{ready:true},connect:async()=>{
+    logins++;
+    return {capabilities:new Set(['X-GM-EXT-1']),mailbox:{uidValidity:1n},close(){},
+      async getMailboxLock(){return {release(){}};},async search(){return [];}};
+  }};
+  const service=createMailTriage(options);
+  t.after(()=>service.stop());
+  assert.equal(service.status().automatic,false);
+  assert.equal(service.status().mode,'off');
+  service.start();
+  assert.equal(logins,0);
+  service.setAutomatic(true,value=>changes.push(value));
+  await service.sync();
+  assert.equal(logins,1);
+  assert.equal(service.status().mode,'preview');
+  service.setAutomatic(false,value=>changes.push(value));
+  assert.deepEqual(changes,[true,false]);
+  const restored=createMailTriage({...options,automaticOverride:changes.at(-1)});
+  t.after(()=>restored.stop());
+  restored.start();
+  assert.equal(restored.status().automatic,false);
+  assert.equal(logins,1);
+});

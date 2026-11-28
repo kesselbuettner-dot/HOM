@@ -52,7 +52,7 @@ function archiveState(doc) {
   return doc.has_file?'complete':'metadata';
 }
 
-function createWorkflow({db,atomic,paperless,approved,correspondence,config=process.env,garlic=createGarlic(config)}) {
+function createWorkflow({db,atomic,paperless,approved,correspondence,config=process.env,garlic=createGarlic(config),automaticOverride}) {
   db.exec(
     "CREATE TABLE IF NOT EXISTS post_documents ("+
     "scope TEXT NOT NULL, id INTEGER NOT NULL, title TEXT NOT NULL, modified TEXT NOT NULL, visible INTEGER NOT NULL DEFAULT 1, "+
@@ -73,7 +73,9 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
     db.exec('ALTER TABLE post_documents ADD COLUMN paperless_type INTEGER');
   if (!db.prepare("PRAGMA table_info(post_tasks)").all().some(column=>column.name==='details'))
     db.exec('ALTER TABLE post_tasks ADD COLUMN details TEXT');
-  const enabled=config.HOM_POST_ENABLED==='1';
+  const initiallyEnabled=config.HOM_POST_ENABLED==='1';
+  let enabled=initiallyEnabled||automaticOverride!==undefined;
+  let automatic=automaticOverride??initiallyEnabled;
   const intervalRaw=Number(config.HOM_POST_INTERVAL_SECONDS||60);
   const interval=Number.isFinite(intervalRaw)?Math.min(3600,Math.max(15,intervalRaw))*1000:60000;
   let current=null;
@@ -308,8 +310,9 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
     }
   }
 
-  function sync(forceDiscovery=false) {
-    if (!ready()||current) return current;
+  function sync(forceDiscovery=false,manual=true) {
+    const mayRun=()=>ready()&&(manual||automatic);
+    if (!mayRun()||current) return current;
     const s=scope();
     current=(async()=>{
       try {
@@ -320,7 +323,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
         }
         lastSync=isoNow();
         lastError=null;
-        for (let count=0;count<10&&ready();count++) {
+        for (let count=0;count<10&&mayRun();count++) {
           if (Date.now()-lastDiscoveryAt>=interval) {
             await discover(s,false);
             lastDiscoveryAt=Date.now();
@@ -331,7 +334,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
           const pending=db.prepare('SELECT attempts FROM post_documents WHERE scope=? AND id=?').get(s,row.id);
           if (pending?.attempts>0) break; // Keep the rest of the queue intact during an upstream outage.
         }
-        if (ready()&&Date.now()-lastFullDiscoveryAt>=Math.max(interval,300000)) {
+        if (mayRun()&&Date.now()-lastFullDiscoveryAt>=Math.max(interval,300000)) {
           await discover(s,true);
           lastFullDiscoveryAt=Date.now();
         }
@@ -343,7 +346,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
   }
 
   function status() {
-    return {enabled,configured:Boolean(scope()),approved:approved(),garlic_ready:garlic.ready,model:garlic.model,
+    return {enabled,automatic,configured:Boolean(scope()),approved:approved(),garlic_ready:garlic.ready,model:garlic.model,
       readable_archive:Boolean(paperless.readableWorkflow),interval_seconds:interval/1000,
       running:Boolean(current),last_sync:lastSync,error:lastError,activity:garlic.activity?.()};
   }
@@ -656,14 +659,25 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
   }
 
   function start() {
-    if (!enabled||timer) return;
-    timer=setInterval(sync,interval);
+    if (!automatic||timer) return;
+    timer=setInterval(()=>sync(false,false),interval);
     timer.unref();
-    sync();
+    sync(false,false);
   }
 
   function stop() { clearInterval(timer);timer=null; }
-  return {status,actionableCount,queue,overview,reviewBatch,detail,preview,correspond,change,prompts,savePrompts,recheckAll,sync,start,stop};
+
+  function setAutomatic(value,persist) {
+    if (value&&(!scope()||!approved()||!garlic.ready))
+      throw error('Paperless-Freigabe und Garlic-Verbindung müssen zuerst eingerichtet sein.',503);
+    if (value===automatic) return;
+    persist(value);
+    if (value) enabled=true;
+    automatic=value;
+    if (automatic) start();
+    else stop();
+  }
+  return {status,actionableCount,queue,overview,reviewBatch,detail,preview,correspond,change,prompts,savePrompts,recheckAll,sync,start,stop,setAutomatic};
 }
 
 module.exports={createWorkflow,documentMailContacts};

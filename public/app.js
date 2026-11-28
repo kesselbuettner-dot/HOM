@@ -195,9 +195,34 @@ function usersPage(){
   table(['Person','Rolle','Status','Aktion'],rows,empty('♙','Noch keine weiteren Benutzer','Erstellt links einen Zugang.'))+
   '<p class="muted tiny" style="margin-top:18px">Der letzte aktive Administrator kann nicht deaktiviert werden. Beim Passwortwechsel werden bestehende Sitzungen dieses Benutzers beendet.</p></section></div>';
 }
+function reviewAutomationPanel(){
+  return '<section class="card setting-card"><h2>Automatische Prüfungen</h2>'+
+    '<div id="reviewAutomation" aria-live="polite">Status wird geladen.</div></section>';
+}
+function updateReviewAutomation(container,status){
+  if (!container.isConnected) return;
+  const labels={documents:'Dokumentenprüfung',gmail:'Gmail-Prüfung'};
+  container.innerHTML=Object.entries(labels).map(([kind,label])=>{
+    const state=status[kind];
+    const mode=kind==='gmail'&&state.mode!=='off'?' · '+(state.mode==='quarantine'?'Werbeablage':'Vorschau'):'';
+    const hint=state.running?(state.automatic?'Läuft':'Aktueller Lauf wird beendet'):
+      state.automatic?(state.ready?'Aktiv':'Wartet auf Einrichtung'):state.ready?'Pausiert':'Einrichtung erforderlich';
+    return '<div class="review-automation-row"><div><strong>'+E(label)+'</strong><div class="muted tiny">'+
+      E(hint+mode)+'</div></div><button type="button" class="btn '+(state.automatic?'secondary':'primary')+
+      '" data-review-automation="'+kind+'" data-review-next="'+(!state.automatic)+'" aria-label="'+E(label+' '+(state.automatic?'pausieren':'aktivieren'))+
+      '"'+(!state.ready&&!state.automatic?' disabled':'')+'>'+(state.automatic?'Pausieren':'Aktivieren')+'</button></div>';
+  }).join('');
+}
+async function loadReviewAutomation(){
+  const target=$('reviewAutomation');
+  if (!target) return;
+  try {updateReviewAutomation(target,await api('/api/review-automation'));}
+  catch {if (target.isConnected) target.textContent='Prüfstatus konnte nicht geladen werden.';}
+}
 function settingsPage(){
   if(!isAdmin())return page('Kein Zugriff','Diese Funktion steht nur Administratoren zur Verfügung.');
   return page('Hauseinstellungen','Die Hausbezeichnung wird auf der Startseite, bei der Anmeldung und in PDF-Abrechnungen verwendet.')+
+  reviewAutomationPanel()+
   '<section class="card setting-card"><h2>Hausbezeichnung</h2>'+
   '<form id="houseSettingsForm" class="admin-form">'+
   '<div class="field"><label for="houseTitleField">Titel Eures Hauses</label>'+
@@ -219,6 +244,7 @@ function settingsPage(){
 }
 function mailTriageStatus(state){
   if (!state.ready) return 'Mailprüfung noch nicht eingerichtet.';
+  if (state.mode==='off') return 'Gmail-Prüfung ist noch nicht aktiviert.';
   const counts=state.counts;
   const summary=(state.mode==='preview'?'Nur Vorschau. ':'Werbeablage '+state.folder+'. ')+
     (counts.candidate||0)+' Werbeverdachtsfälle · '+(counts.held||0)+' in der Werbeablage · '+(counts.trashed||0)+' im Papierkorb abgelegt.';
@@ -292,6 +318,7 @@ function render(){
   closePost();
   if(view==='ki'&&isAdmin()){renderKiQueue();return;}
   root.innerHTML=({dashboard,households,meters,tariffs,invoices,payments,report:reportPage,forecast:forecastPage,backup:backupPage,users:usersPage,settings:settingsPage,profile:profilePage}[view]||dashboard)();
+  if(view==='settings'&&isAdmin())loadReviewAutomation();
   if(view==='forecast')runForecast().catch(e=>notify(e.message,true));
   if(view==='dashboard'&&isAdmin()){
     const activity=document.createElement('div');
@@ -517,6 +544,19 @@ function register(){
      selectPaperlessDocument(Number(target.dataset.paperlessChoose),target.dataset.title||'Dokument');return;
    }
    if(target.dataset.paperlessClear!==undefined){clearPaperlessDocument();return;}
+   if(target.dataset.reviewAutomation!==undefined){
+     const container=$('reviewAutomation');
+     target.disabled=true;
+     try {
+       const automatic=target.dataset.reviewNext==='true';
+       const status=await api('/api/review-automation',{method:'PATCH',body:JSON.stringify({
+         kind:target.dataset.reviewAutomation,automatic
+       })});
+       updateReviewAutomation(container,status);
+       container.querySelector('[data-review-automation="'+target.dataset.reviewAutomation+'"]')?.focus();
+     }catch(error){target.disabled=false;notify(error.message,true);}
+     return;
+   }
    if(target.dataset.mailTriage!==undefined){
      const status=$('mailTriageStatus');
      if (!status) return;
