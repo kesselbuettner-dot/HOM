@@ -123,3 +123,12 @@ test('Ungültige Stapelantwort fällt auf beleggebundene Einzelprüfungen zurüc
  await service.sync(client,[{specialUse:'\\Trash',path:'Trash'}],{async classifyMails(){throw Object.assign(new Error('Format'),{code:'invalid_response'});},async classifyMail(){singles++;return {kind:'advertising',evidence:offer};}});
  assert.equal(singles,2);assert.equal(moved,2);assert.equal(service.status().lastError,null);assert.equal(service.status().progress.remaining,0);db.close();
 });
+
+test('Lange Mails behalten die vollständige Schutzprüfung vor dem kompakten KI-Auszug',async()=>{
+ const db=new DatabaseSync(':memory:');const now=Date.now();let calls=0;
+ const service=createMailRules({db,account:'long',clock:()=>now,protectedCorrespondence:()=>false,parse:async()=>({subject:'Newsletter',text:'Angebote '.repeat(1500)+' Bitte beachten Sie die Rechnung.',headers:new Map([['list-id','fixture']]),attachments:[]})});
+ const policy=defaults();policy.enabled=true;policy.categories.advertising.action='trash';service.save(policy);
+ const message={uid:1,emailId:'1',size:20000,flags:new Set(),labels:new Set(),internalDate:new Date(now-40*86400000)};
+ await service.sync({capabilities:new Set(['MOVE']),async getMailboxLock(){return {release(){}};},async search(){return [1];},async fetchAll(){return [message];},async fetchOne(){return {...message,source:Buffer.from('fixture')};},async messageMove(){throw new Error('Geschützte Mail darf nicht verschoben werden.');}},[{specialUse:'\\Trash',path:'Trash'}],{async classifyMails(){calls++;return [];}});
+ assert.equal(calls,0);assert.equal(service.status().progress.checked,1);db.close();
+});

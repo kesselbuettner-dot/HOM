@@ -8,6 +8,7 @@ const uid={uid:true};
 const meta={flags:true,labels:true,envelope:true,threadId:true,size:true,internalDate:true};
 const protectedContent=/rechnung|mahnung|vertrags|bestellbestätigung|zahlungs|beitrags|kündigung|kontoauszug|sicherheitswarnung|anmeldeversuch|bestätigungscode|verification code|payment due|invoice|reklamation|zustellproblem|nicht zugestellt|fehlgeschlagen/i;
 const normalize=value=>String(value||'').normalize('NFKC').toLowerCase();
+const mailExcerpt=text=>text.length<=6000?text:text.slice(0,4500)+'\n[Auszug gekürzt]\n'+text.slice(-1500);
 function defaults(){
   return {enabled:false,categories:Object.fromEntries(Object.keys(categories).map(key=>[key,{
     action:'keep',days:key==='delivery'?28:14,keepCodes:true,keepTracking:true,keywords:[]
@@ -93,7 +94,7 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
     async function flush(){
       if(!candidates.length)return;
       progress.stage='KI prüft '+candidates.length+' Mails';checkpoint();
-      const inputs=candidates.map(item=>({subject:String(item.mail.subject||'').slice(0,400),text:item.text.slice(0,12000),mailingList:true,rules:policy.categories}));
+      const inputs=candidates.map(item=>({subject:String(item.mail.subject||'').slice(0,400),text:mailExcerpt(item.text),mailingList:true,rules:policy.categories}));
       let results;
       try{
         results=garlic.classifyMails?await garlic.classifyMails(inputs):await Promise.all(inputs.map(input=>garlic.classifyMail(input)));
@@ -159,7 +160,7 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
           return rule.action==='trash'&&message.internalDate&&Number.isFinite(received)&&clock()-received>=rule.days*DAY&&!(rule.keepTracking&&trackingNumber(full));
         });
         if((!bulk&&!promotions.has(message.uid))||!actionable){await finish(item,null);continue;}
-        if(candidates.reduce((sum,item)=>sum+Math.min(item.text.length,12000),0)+Math.min(text.length,12000)>16000)await flush();
+        if(candidates.reduce((sum,item)=>sum+Math.min(item.text.length,6020),0)+Math.min(text.length,6020)>8000)await flush();
         candidates.push(item);classifications++;
         if(candidates.length>=4)await flush();
       }

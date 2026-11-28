@@ -15,3 +15,5 @@ Fortschritt wird kontobezogen in settings gespeichert. Erfolgreiche Verschiebung
 Validierung: Regressionstests prüfen Einzelbelege im Stapel, eindeutige Antwort-IDs, Aufbewahrung und Schutzangaben, Fortsetzung großer Rückstände, Neustartbeständigkeit der Zahlen sowie die Anzeige des Fortschritts.
 
 Ungültige Stapelantworten werden sicher einzeln nachgeprüft. Einzelne Mails verwenden direkt das bewährte Einzelantwortformat. Live-Verbindungstest mit zwei synthetischen Mails: beide korrekt zugeordnet, Antwort in rund neun Sekunden; dies ist kein Durchsatzversprechen für lange echte Mails.
+
+Für lange Mails bekommt die KI höchstens rund 6.000 Zeichen aus Anfang und Ende; ein Stapel ist zusätzlich auf rund 8.000 Eingabezeichen begrenzt. Die Vorprüfung wichtiger Inhalte und Schutzangaben erfolgt weiterhin über den vollständigen Mailtext. Die Begrenzung reduziert die Eingabelast der lokalen KI; lange oder unklare Mails können weiterhin eine Wiederholung erfordern.
