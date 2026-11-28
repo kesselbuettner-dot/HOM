@@ -219,3 +219,42 @@ test('Gmail-Automatik startet in Vorschau und der gespeicherte Schalter kann sie
   assert.equal(restored.status().automatic,false);
   assert.equal(logins,1);
 });
+
+test('Posteingang aufräumen verschiebt gelesene Newsletter als ungelesen in die Werbeablage',async t=>{
+  const db=new DatabaseSync(':memory:');
+  const dir=mkdtempSync(join(tmpdir(),'hom-mail-inbox-'));
+  const password=join(dir,'password');
+  writeFileSync(password,'synthetic');
+  t.after(()=>{db.close();rmSync(dir,{recursive:true,force:true});});
+  const sl=String.fromCharCode(92);
+  const seen=sl+'Seen';
+  const article='Diese Woche gibt es Neuigkeiten zu unserer Frühlingskollektion.';
+  const message={uid:1,emailId:'newsletter',flags:new Set([seen]),labels:new Set(),size:100,folder:'INBOX',
+    envelope:{subject:'Frühlings-Newsletter'}};
+  let folder='INBOX';
+  const moves=[];
+  const client={capabilities:new Set(['X-GM-EXT-1','MOVE']),mailbox:{uidValidity:1n},close(){},async mailboxCreate(){},
+    async list(){return [{path:'Trash',specialUse:sl+'Trash'}];},
+    async getMailboxLock(path){folder=path;return {release(){}};},
+    async search(query){return message.folder===folder&&!query.gmraw?.includes('subject:paket')?[1]:[];},
+    async fetchAll(){return message.folder===folder?[message]:[];},
+    async fetchOne(){return {...message,source:Buffer.from('synthetic')};},
+    async messageFlagsRemove(uid,flags){assert.equal(uid,1);flags.forEach(flag=>message.flags.delete(flag));return true;},
+    async messageMove(uid,destination){assert.equal(message.flags.has(seen),false);message.folder=destination;moves.push(destination);return true;}
+  };
+  const options={
+    db,connect:async()=>client,garlic:{ready:true,classifyMail(input){assert.equal(input.mailingList,true);return {kind:'advertising',evidence:article};}},
+    parse:async()=>({subject:message.envelope.subject,text:article,headers:new Map([['list-id','news.example.test']])}),
+    config:{HOM_MAIL_MODE:'quarantine',HOM_MAIL_USER:'hom@example.test',HOM_MAIL_PASSWORD_FILE:password}
+  };
+  const triage=createMailTriage(options);
+  await triage.sync();
+  assert.deepEqual(moves,[]);
+  let saved=false;
+  triage.setInboxCleanup(true,value=>{saved=value;});
+  await triage.sync();
+  assert.equal(triage.status().lastError,null);
+  assert.deepEqual(moves,['HOM-Werbung-Pruefen']);
+  assert.equal(triage.status().counts.held,1);
+  assert.equal(createMailTriage({...options,inboxCleanupOverride:saved}).status().inboxCleanup,true);
+});

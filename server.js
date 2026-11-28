@@ -160,7 +160,9 @@ function automaticOverride(key){
   return value==='1'?true:value==='0'?false:undefined;
 }
 const post=createWorkflow({db,atomic,paperless,garlic,correspondence,approved:paperlessApproved,automaticOverride:automaticOverride('documents')});
-const mailTriage=createMailTriage({db,garlic,automaticOverride:automaticOverride('gmail'),protectedCorrespondence:correspondence.isProtected});
+const inboxCleanupKey='mail_tidy_inbox';
+const mailTriage=createMailTriage({db,garlic,automaticOverride:automaticOverride('gmail'),
+  inboxCleanupOverride:readAutomation.get(inboxCleanupKey)?.value==='1',protectedCorrespondence:correspondence.isProtected});
 function reviewAutomation(){
   const docs=post.status();
   const gmail=mailTriage.status();
@@ -283,6 +285,12 @@ async function handle(req,res){
      if (p==='/api/mail-triage') {
        if (!auth.enabled||user?.role!=='admin') fail('Nur Administratoren dürfen die Mailprüfung öffnen.',403);
        if (req.method==='GET') return send(res,200,mailTriage.status());
+       if (req.method==='PATCH') {
+         const input=await parseBody(req);
+         if (typeof input?.inboxCleanup!=='boolean') fail('Ungültige Einstellung.');
+         mailTriage.setInboxCleanup(input.inboxCleanup,value=>writeAutomation.run(inboxCleanupKey,value?'1':'0'));
+         return send(res,200,mailTriage.status());
+       }
        if (req.method==='POST') {
          if (!mailTriage.status().ready||mailTriage.status().mode==='off') fail('Die Gmail-Mailprüfung ist noch nicht eingerichtet.',503);
          mailTriage.sync();

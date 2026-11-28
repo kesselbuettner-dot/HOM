@@ -67,17 +67,18 @@ function confirmedAdvertising(result,text) {
   return result?.kind==='advertising'&&evidence.length>=10&&evidence.length<=350&&normalize(text).includes(evidence);
 }
 
-function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,parse,automaticOverride,protectedCorrespondence=()=>false}){
+function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,parse,automaticOverride,inboxCleanupOverride=false,protectedCorrespondence=()=>false}){
   const initiallyEnabled=['preview','quarantine'].includes(config.HOM_MAIL_MODE);
   const mode=config.HOM_MAIL_MODE==='quarantine'?'quarantine':'preview';
   let automatic=automaticOverride??initiallyEnabled;
   let activated=initiallyEnabled||automaticOverride!==undefined;
-  const includeRead=config.HOM_MAIL_INCLUDE_READ==='1';
-  const includeNewsletters=config.HOM_MAIL_INCLUDE_NEWSLETTERS==='1';
+  const defaultIncludeRead=config.HOM_MAIL_INCLUDE_READ==='1';
+  const defaultIncludeNewsletters=config.HOM_MAIL_INCLUDE_NEWSLETTERS==='1';
+  let inboxCleanup=inboxCleanupOverride;
   const includeCoupons=config.HOM_MAIL_COUPONS==='1';
   const archiveCleanupEnabled=mode==='quarantine'&&config.HOM_MAIL_ARCHIVE_CLEANUP==='1';
   const deliveryCleanupEnabled=mode==='quarantine'&&config.HOM_MAIL_DELIVERY_CLEANUP==='1';
-  const sourceLimit=includeNewsletters||includeCoupons?MAX_NEWSLETTER_SOURCE:MAX_SOURCE;
+  const sourceLimit=()=>defaultIncludeNewsletters||includeCoupons||inboxCleanup?MAX_NEWSLETTER_SOURCE:MAX_SOURCE;
   const user=String(config.HOM_MAIL_USER||'').trim();
   const secretFile=String(config.HOM_MAIL_PASSWORD_FILE||'').trim();
   const account=createHash('sha256').update(user.toLowerCase()).digest('hex');
@@ -102,14 +103,14 @@ function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,p
   const campaignChecked=db.prepare('UPDATE mail_triage SET campaign_checked=1 WHERE account=? AND message_id=?');
   const write=db.prepare('INSERT INTO mail_triage (account,message_id,state,changed_at,read_at_move,newsletter_checked) VALUES(?,?,?,?,?,?) '+
     'ON CONFLICT(account,message_id) DO UPDATE SET state=excluded.state,changed_at=excluded.changed_at,read_at_move=excluded.read_at_move,newsletter_checked=excluded.newsletter_checked');
-  const set=(id,state,readAtMove=null)=>write.run(account,id,state,clock(),readAtMove,Number(includeNewsletters));
+  const set=(id,state,readAtMove=null,newsletters=defaultIncludeNewsletters)=>write.run(account,id,state,clock(),readAtMove,Number(newsletters));
   const couponLookup=db.prepare('SELECT expires FROM mail_triage_coupon WHERE account=? AND message_id=?');
   const saveCoupon=db.prepare('INSERT OR REPLACE INTO mail_triage_coupon (account,message_id,expires) VALUES(?,?,?)');
   const dueCoupons=db.prepare("SELECT c.message_id,c.expires FROM mail_triage_coupon c JOIN mail_triage t USING(account,message_id) "+
     "WHERE c.account=? AND c.expires IS NOT NULL AND t.state='coupon'");
   const archiveCleanup=archiveCleanupEnabled?createArchivedMailCleanup({db,account,clock,isProtected:message=>
     protectedCorrespondence(message)||touched(message,true)||message.labels?.has(COUPON)||lookup.get(account,message.emailId)?.state==='coupon'}):null;
-  const deliveryCleanup=deliveryCleanupEnabled?createDeliveryCleanup({db,account,clock,isProtected:message=>
+  const deliveryCleanup=mode==='quarantine'?createDeliveryCleanup({db,account,clock,isProtected:message=>
     protectedCorrespondence(message)||touched(message,true)||message.labels?.has(COUPON)||message.labels?.has(ARCHIVED_MAIL_LABEL)||
     lookup.get(account,message.emailId)?.state==='coupon'}):null;
   const uid={uid:true};
@@ -156,7 +157,7 @@ function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,p
   async function readMessage(client,message){
     const source=await client.fetchOne(message.uid,{source:true},uid);
     if (!source?.source||source.emailId!==message.emailId) return undefined;
-    if (source.source.length>sourceLimit) return null;
+    if (source.source.length>sourceLimit()) return null;
     const parseMail=parse||require('mailparser').simpleParser;
     try {return await parseMail(source.source,{skipTextLinks:true,skipImageLinks:true});}
     catch {return null;}
@@ -201,7 +202,7 @@ function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,p
         const latest=await client.fetchOne(message.uid,protectedMeta,uid);
         if (!latest||latest.emailId!==message.emailId) continue;
         if (archiveCleanup&&latest.labels?.has(ARCHIVED_MAIL_LABEL)) continue;
-        if (deliveryCleanup&&deliveryNotice(latest)) continue;
+        if (deliveryCleanupEnabled&&deliveryNotice(latest)) continue;
         if (protectedCorrespondence(latest)||touched(latest,alreadyRead)) {set(message.emailId,'protected',row.read_at_move??0);continue;}
         if (row.state==='pending') {set(message.emailId,'held',row.read_at_move);continue;}
         if (!await client.messageMove(message.uid,trash,uid)) throw new Error('Papierkorb-Verschiebung fehlgeschlagen.');
@@ -210,7 +211,10 @@ function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,p
     } finally {lock.release();}
   }
 
-  async function scanInbox(client){
+  async function scanInbox(client,tidyInbox){
+    const includeRead=defaultIncludeRead||tidyInbox;
+    const includeNewsletters=defaultIncludeNewsletters||tidyInbox;
+    const limit=includeNewsletters||includeCoupons?MAX_NEWSLETTER_SOURCE:MAX_SOURCE;
     const lock=await client.getMailboxLock('INBOX',{readOnly:mode==='preview'});
     try {
       if (client.mailbox.uidValidity!==inboxValidity) {
@@ -234,19 +238,19 @@ function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,p
           if (!message.emailId) continue;
           if (protectedCorrespondence(message)) {checkedUids.add(message.uid);continue;}
           if (archiveCleanup&&message.labels?.has(ARCHIVED_MAIL_LABEL)) {checkedUids.add(message.uid);continue;}
-          if (deliveryCleanup&&deliveryNotice(message)) {checkedUids.add(message.uid);continue;}
+          if ((deliveryCleanupEnabled||tidyInbox)&&deliveryNotice(message)) {checkedUids.add(message.uid);continue;}
           const previous=lookup.get(account,message.emailId);
-          const mark=(state,readAtMove)=>{set(message.emailId,state,readAtMove);checkedUids.add(message.uid);};
+          const mark=(state,readAtMove)=>{set(message.emailId,state,readAtMove,includeNewsletters);checkedUids.add(message.uid);};
           const alreadyRead=includeRead&&isRead(message);
           const retryRead=alreadyRead&&previous?.state==='protected'&&previous.read_at_move===null&&!touched(message,true);
           const retryNewsletter=includeNewsletters&&previous?.state==='kept'&&!previous.newsletter_checked;
-          const fastCandidate=!isRead(message)&&promotionalCampaign.test(message.envelope?.subject||'');
+          const fastCandidate=(tidyInbox||!isRead(message))&&promotionalCampaign.test(message.envelope?.subject||'');
           const retryCampaign=fastCandidate&&previous?.state==='kept'&&!previous.campaign_checked;
           const retryMove=mode==='quarantine'&&previous&&(['candidate','pending'].includes(previous.state)||retryRead);
           const checkCoupon=includeCoupons&&mode==='quarantine'&&(!previous||['kept','protected','candidate','pending'].includes(previous.state))&&
             !couponLookup.get(account,message.emailId);
           if (previous&&!retryMove&&!retryNewsletter&&!checkCoupon&&!retryCampaign) {checkedUids.add(message.uid);continue;}
-          if (message.flags?.has('\\Deleted')||!message.size||message.size>sourceLimit) {
+          if (message.flags?.has('\\Deleted')||!message.size||message.size>limit) {
             if (checkCoupon) saveCoupon.run(account,message.emailId,null);
             if (!previous||retryMove||retryNewsletter) mark('kept');
             else checkedUids.add(message.uid);
@@ -294,8 +298,10 @@ function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,p
             if (!latest||latest.emailId!==message.emailId||protectedCorrespondence(latest)||touched(latest,alreadyRead)||
                 archiveCleanup&&latest.labels?.has(ARCHIVED_MAIL_LABEL)) {mark('protected',0);}
             else {
-              const readAtMove=Number(isRead(latest));
-              set(message.emailId,'pending',readAtMove);
+              if (tidyInbox&&isRead(latest)&&!await client.messageFlagsRemove(latest.uid,['\\Seen'],uid))
+                throw new Error('Werbung konnte nicht als ungelesen markiert werden.');
+              const readAtMove=Number(!tidyInbox&&isRead(latest));
+              set(message.emailId,'pending',readAtMove,includeNewsletters);
               if (!await client.messageMove(message.uid,QUARANTINE,uid)) throw new Error('Werbeablage nicht erreichbar.');
               mark('held',readAtMove);
               if (campaign) fastMoved++;
@@ -310,6 +316,7 @@ function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,p
 
   function sync(){
     if (!ready||!activated||running) return running;
+    const tidyInbox=mode==='quarantine'&&inboxCleanup;
     running=(async()=>{
       let client;
       let stage='Die Gmail-App-Passwortdatei ist leer oder nicht lesbar.';
@@ -328,14 +335,18 @@ function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,p
             await archiveCleanup.sync(client,mailboxes);
             stage='Der Gmail-Posteingang konnte nicht vollständig geprüft werden.';
           }
-          if (deliveryCleanup) {
+          if (deliveryCleanupEnabled) {
             stage='Ältere Paketmeldungen konnten nicht vollständig bearbeitet werden.';
             await deliveryCleanup.sync(client,mailboxes);
-            stage='Der Gmail-Posteingang konnte nicht vollständig geprüft werden.';
           }
+          if (tidyInbox) {
+            stage='Paketmeldungen konnten nicht aus dem Posteingang verschoben werden.';
+            await deliveryCleanup.archiveInbox(client,mailboxes);
+          }
+          stage='Der Gmail-Posteingang konnte nicht vollständig geprüft werden.';
           await quarantine(client,mailboxes);
         }
-        await scanInbox(client);
+        await scanInbox(client,tidyInbox);
         lastError=null;
       } catch (error) {
         lastError=error?.classificationCode
@@ -357,9 +368,10 @@ function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,p
       "ON t.account=p.account AND t.message_id=p.message_id WHERE p.account=? AND t.state='candidate' ORDER BY t.changed_at DESC LIMIT 10")
       .all(account).map(row=>row.subject):[];
     return {mode:activated?mode:'off',ready,automatic,running:Boolean(running),lastRun,lastError,counts,candidates,folder:QUARANTINE,
-      inboxPromotions:seenPromotions,fastMoved,
+      inboxPromotions:seenPromotions,fastMoved,inboxCleanup:mode==='quarantine'&&inboxCleanup,
+      inboxCleanupAvailable:mode==='quarantine'&&ready,deliveryInbox:deliveryCleanup?.inboxStatus()??null,
       couponLabel:includeCoupons&&mode==='quarantine'?COUPON:null,archiveCleanup:archiveCleanup?.status()??null,
-      deliveryCleanup:deliveryCleanup?.status()??null};
+      deliveryCleanup:deliveryCleanupEnabled?deliveryCleanup.status():null};
   }
 
   function start(){
@@ -379,7 +391,16 @@ function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,p
     if (automatic) start();
     else stop();
   }
-  return {sync,status,start,stop,setAutomatic};
+  function setInboxCleanup(value,persist){
+    if (value&&(mode!=='quarantine'||!ready))
+      throw Object.assign(new Error('Aktiviert zuerst den Gmail-Modus Werbeablage.'),{status:409});
+    if (value===inboxCleanup) return;
+    persist(value);
+    inboxCleanup=value;
+    checkedUids.clear();
+    if (value&&automatic) sync();
+  }
+  return {sync,status,start,stop,setAutomatic,setInboxCleanup};
 }
 
 module.exports={createMailTriage,campaignAdvertising};
