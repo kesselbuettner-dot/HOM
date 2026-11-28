@@ -240,7 +240,7 @@ function settingsPage(){
   '<button class="btn secondary" type="submit">Privatzugriff testen</button><p id="paperlessPrivacyResult" class="muted tiny" role="status"></p></form></section>'+
   '<section class="card setting-card" style="margin-top:20px"><h2>Gmail-Werbefilter</h2>'+
   '<div id="mailRulesEditor"></div>'+
-  '<p class="muted">Qwen prüft neue und ältere Nachrichten im Posteingang. Die Werbeablage hält eindeutige Werbung 14 Tage zur Kontrolle bereit.</p>'+
+  '<p class="muted">Die KI ordnet Mails nach ihrem Inhalt ein. Mit den Mailregeln bestimmst du, welche Mails bleiben und wann andere in den Papierkorb kommen.</p>'+
   '<button type="button" class="btn secondary" data-mail-triage="status">Status abrufen</button> '+
   '<button type="button" class="btn secondary" data-mail-triage="run">Jetzt prüfen</button>'+
   '<div class="review-automation-row"><div><strong>Posteingang aufräumen</strong>'+
@@ -294,17 +294,17 @@ function renderMailRules(state){
   if(!editor||editor.dataset.loaded||!state.mailRules)return;
   const policy=state.mailRules.rules;
   const names={advertising:'Werbung',newsletter:'Newsletter',delivery:'Zustellung',coupon:'Gutscheine'};
-  editor.innerHTML='<h3>Mailregeln</h3><label><input type="checkbox" id="mailRulesEnabled" '+(policy.enabled?'checked':'')+'> Eigene Regeln anwenden</label>'+
-    '<p class="muted tiny">Aufbewahrung ab Empfang der Mail, 0 bis 365 Tage. „Papierkorb“ verschiebt nach Ablauf der Frist. Mehrere Kategorien können gleichzeitig ausgewählt werden.</p>'+
+  editor.innerHTML='<h3>Was soll mit meinen Mails passieren?</h3><label><input type="checkbox" id="mailRulesEnabled" '+(policy.enabled?'checked':'')+'> Diese Mailregeln aktivieren</label>'+
+    '<p class="muted tiny">Für jede Kategorie wählst du, ob die Mails bleiben oder nach einer Wartezeit in den Papierkorb kommen. Die Wartezeit zählt ab Empfang der Mail. 0 Tage bedeutet beim nächsten Prüflauf.</p>'+
     Object.entries(names).map(([key,name])=>{
       const rule=policy.categories[key];
       return '<fieldset data-mail-rule="'+key+'"><legend>'+name+'</legend>'+
-        '<label>Aktion <select name="action"><option value="keep" '+(rule.action==='keep'?'selected':'')+'>Behalten</option>'+
-        '<option value="trash" '+(rule.action==='trash'?'selected':'')+'>In Papierkorb verschieben</option></select></label> '+
-        '<label>Aufbewahrung <input name="days" type="number" min="0" max="365" value="'+rule.days+'" style="width:90px"> Tage</label>'+
-        '<div><label><input name="keepCodes" type="checkbox" '+(rule.keepCodes?'checked':'')+'> Mail mit gültigem Rabattcode behalten</label> '+
-        '<label><input name="keepTracking" type="checkbox" '+(rule.keepTracking?'checked':'')+'> Mail mit Paketnummer behalten</label></div>'+
-        '<label>Zusätzliche Schlagwörter <input name="keywords" maxlength="204" value="'+E(rule.keywords.join(', '))+'" placeholder="Bis zu fünf, durch Komma getrennt"></label></fieldset>';
+        '<label>Diese Mails <select name="action"><option value="keep" '+(rule.action==='keep'?'selected':'')+'>Dauerhaft behalten</option>'+
+        '<option value="trash" '+(rule.action==='trash'?'selected':'')+'>Nach Wartezeit in den Papierkorb</option></select></label> '+
+        '<label>Wartezeit bis zum Papierkorb <input name="days" type="number" min="0" max="365" value="'+rule.days+'" style="width:90px"> Tage (nur bei Papierkorb)</label>'+
+        '<div>Ausnahmen – diese Mails trotzdem behalten<br><label><input name="keepCodes" type="checkbox" '+(rule.keepCodes?'checked':'')+'> Mit gültigem Rabattcode</label> '+
+        '<label><input name="keepTracking" type="checkbox" '+(rule.keepTracking?'checked':'')+'> Mit Paketnummer</label></div>'+
+        '<label>Erkennungshilfen für die KI <input name="keywords" maxlength="204" value="'+E(rule.keywords.join(', '))+'" placeholder="Bis zu fünf Schlagwörter, durch Komma getrennt"></label></fieldset>';
     }).join('')+'<button type="button" class="btn primary" data-mail-triage="rules">Mailregeln speichern</button>'+
     '<p class="muted tiny">Bei „Behalten“ bleiben die Angaben in der Originalmail verfügbar. Eigene Regeln steuern die Prüfung des Posteingangs und ersetzen dabei die bisherige automatische Ablage.</p>'+
     '<div id="mailRuleSuggestions"></div>';
