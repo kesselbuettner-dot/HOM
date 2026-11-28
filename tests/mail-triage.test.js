@@ -1,0 +1,142 @@
+'use strict';
+
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const {DatabaseSync}=require('node:sqlite');
+const {mkdtempSync,rmSync,writeFileSync}=require('node:fs');
+const {tmpdir}=require('node:os');
+const {join}=require('node:path');
+const {createMailTriage}=require('../src/mail-triage');
+const {findCoupon}=require('../src/mail-coupon');
+
+const folder='HOM-Werbung-Pruefen';
+const offer='Nur heute gibt es 30 % Rabatt auf das Sommerangebot.';
+
+test('Gmail-Vorschau, Schutz für Rechnungen und Papierkorb nach 14 unbeachteten Tagen',async t=>{
+  const db=new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE mail_triage (account TEXT NOT NULL, message_id TEXT NOT NULL, state TEXT NOT NULL, changed_at INTEGER NOT NULL, PRIMARY KEY(account,message_id))');
+  const directory=mkdtempSync(join(tmpdir(),'hom-mail-'));
+  const secret=join(directory,'test-password');
+  writeFileSync(secret,'synthetic');
+  t.after(()=>{db.close();rmSync(directory,{recursive:true,force:true});});
+  const message=(id,subject,text,flags=[])=>({
+    uid:id,emailId:String(id),folder:'INBOX',subject,text,size:120,flags:new Set(flags),labels:new Set()
+  });
+  const messages=[
+    message(1,'Ein Angebot',offer),
+    message(2,'Rechnung zu Ihrem Angebot',offer+' Im Anhang steht Ihre Rechnung.'),
+    message(3,'Ein zweites Angebot',offer),
+    message(4,'Angebot mit Datei',offer),
+    message(5,'Bereits gelesenes Angebot',offer,['\\Seen']),
+    message(6,'Unklare Werbung',offer)
+  ];
+  const digest='Diese Woche berichten wir über Neuigkeiten aus unserem Magazin.';
+  let date=Date.parse('2026-11-27T10:00:00Z'),selected,classified=0;
+  const folders=new Set();
+  const moves=[];
+  const inSelected=item=>item.folder===selected||selected==='COUPON!'&&item.labels.has(selected)&&item.folder!=='Gmail-Papierkorb';
+  const get=id=>messages.find(item=>item.uid===id&&inSelected(item));
+  const client={
+    capabilities:new Set(['X-GM-EXT-1','MOVE']),mailbox:{uidValidity:1n},close(){},
+    async getMailboxLock(path){selected=path;return {release(){}};},
+    async search(){return messages.filter(item=>item.folder===selected).map(item=>item.uid);},
+    async list(){return [{path:'Gmail-Papierkorb',specialUse:'\\Trash'},...[...folders].map(path=>({path}))];},
+    async mailboxCreate(path){folders.add(path);},
+    async fetchOne(id,options){const item=get(id);return item&&{...item,source:options.source?Buffer.from(String(id)):undefined};},
+    async fetchAll(ids){return Array.isArray(ids)?ids.map(get).filter(Boolean):messages.filter(inSelected);},
+    async messageFlagsAdd(id,labels,options){assert.deepEqual(options,{uid:true,useLabels:true});for(const label of labels)get(id).labels.add(label);return true;},
+    async messageMove(id,destination){const item=get(id);assert.ok(item);moves.push([id,destination]);item.folder=destination;return true;}
+  };
+  const options={
+    db,clock:()=>date,connect:async()=>client,
+    garlic:{ready:true,async classifyMail(input){classified++;return {kind:'advertising',evidence:input.subject==='Unklare Werbung'?'Erfundener Beleg.':input.mailingList?digest:offer};}},
+    parse:async source=>{
+      const id=Number(source.toString());
+      const item=messages.find(row=>row.uid===id);
+      return {...item,attachments:id===4?[{}]:[],headers:new Map(id>=10?[['list-id','digest.example.invalid']]:[])};
+    }
+  };
+  const config={HOM_MAIL_MODE:'preview',HOM_MAIL_USER:'test@example.invalid',HOM_MAIL_PASSWORD_FILE:secret};
+  const preview=createMailTriage({...options,config});
+  await preview.sync();
+  assert.equal(preview.status().counts.candidate,3);
+  assert.equal(preview.status().counts.kept,3);
+  assert.equal(classified,4);
+  assert.deepEqual(moves,[]);
+  assert.ok(preview.status().candidates.includes('Ein Angebot'));
+  const active=createMailTriage({...options,config:{...config,HOM_MAIL_MODE:'quarantine'}});
+  await active.sync();
+  assert.deepEqual(moves,[[3,folder],[1,folder]]);
+  assert.equal(active.status().counts.protected,1);
+  messages[2].flags.add('\\Flagged');
+  date+=13*86400000;
+  await active.sync();
+  assert.equal(moves.length,2);
+  messages[2].flags.delete('\\Flagged');
+  date+=86400000;
+  await active.sync();
+  assert.deepEqual(moves,[[3,folder],[1,folder],[1,'Gmail-Papierkorb']]);
+  assert.equal(active.status().counts.trashed,1);
+  assert.equal(messages[1].folder,'INBOX');
+
+  messages.push(
+    message(7,'Ein gelesenes Angebot zum Markieren',offer,['\\Seen']),
+    message(8,'Gelesene Rechnung zu Ihrem Angebot',offer,['\\Seen']),
+    message(9,'Ein ungelesenes Angebot zum Öffnen',offer)
+  );
+  const includeRead=createMailTriage({...options,config:{...config,HOM_MAIL_MODE:'quarantine',HOM_MAIL_INCLUDE_READ:'1'}});
+  await includeRead.sync();
+  assert.deepEqual(moves.slice(3),[[9,folder],[7,folder],[5,folder]]);
+  messages.find(item=>item.uid===7).flags.add('\\Flagged');
+  messages.find(item=>item.uid===9).flags.add('\\Seen');
+  date+=14*86400000-1;
+  await includeRead.sync();
+  assert.equal(moves.length,6);
+  date++;
+  await includeRead.sync();
+  assert.deepEqual(moves.slice(6),[[5,'Gmail-Papierkorb']]);
+  assert.equal(messages.find(item=>item.uid===8).folder,'INBOX');
+
+  messages.push(message(10,'Magazin-Newsletter',digest,['\\Seen']),message(11,'Hinweis zu Ihrer Rechnung',digest,['\\Seen']));
+  await includeRead.sync();
+  assert.equal(moves.length,7);
+  const includeNewsletters=createMailTriage({...options,config:{...config,HOM_MAIL_MODE:'quarantine',HOM_MAIL_INCLUDE_READ:'1',HOM_MAIL_INCLUDE_NEWSLETTERS:'1'}});
+  await includeNewsletters.sync();
+  assert.deepEqual(moves.slice(7),[[10,folder]]);
+  assert.equal(messages.find(item=>item.uid===11).folder,'INBOX');
+
+  const datedOffer='25 % Rabatt mit dem Rabattcode: WINTER25. Gültig bis 30.12.2026.';
+  messages.push(message(12,'Deal mit Rabattcode',datedOffer),message(13,'Rabattcode ohne Datum','Rabattcode: SOMMER20 für Eure nächste Bestellung im Shop.'),
+    message(14,'Rabattcode mit Stern',datedOffer,['\\Flagged']),message(15,'Rechnung mit Rabattcode',datedOffer),
+    message(16,'Newsletter mit Coupon',datedOffer));
+  const find=id=>messages.find(item=>item.uid===id);
+  find(16).folder=folder;
+  const hashedAccount=db.prepare('SELECT account FROM mail_triage LIMIT 1').get().account;
+  db.prepare('INSERT INTO mail_triage (account,message_id,state,changed_at) VALUES(?,?,?,?)').run(hashedAccount,'16','held',date-20*86400000);
+  const coupons=createMailTriage({...options,config:{...config,HOM_MAIL_MODE:'quarantine',HOM_MAIL_INCLUDE_READ:'1',HOM_MAIL_INCLUDE_NEWSLETTERS:'1',HOM_MAIL_COUPONS:'1'}});
+  await coupons.sync();
+  assert.equal(coupons.status().lastError,null);
+  assert.equal(coupons.status().counts.coupon,4);
+  assert.equal(find(12).folder,'INBOX');
+  assert.equal(find(16).folder,folder);
+  assert.equal(find(15).labels.has('COUPON!'),false);
+  find(12).flags.add('\\Seen');
+  find(16).labels.delete('COUPON!');
+  date=Date.parse('2026-12-30T22:59:59Z');
+  await coupons.sync();
+  assert.equal(find(12).folder,'INBOX');
+  date+=1000;
+  await coupons.sync();
+  assert.deepEqual(moves.slice(8),[[12,'Gmail-Papierkorb']]);
+  assert.equal(find(13).folder,'INBOX');
+  assert.equal(find(14).folder,'INBOX');
+  assert.equal(find(16).folder,folder);
+});
+
+test('Rabattcodes brauchen belegte und eindeutige Ablaufdaten',()=>{
+  assert.deepEqual(findCoupon('Rabattcode SAVE20','Gültig bis 29. Februar 2028.'),{expires:'2028-02-29'});
+  assert.deepEqual(findCoupon('Rabattcode SAVE20','Gültig bis 29. Februar 2027.'),{expires:null});
+  assert.deepEqual(findCoupon('Rabattcode SAVE20','Gültig bis 29.12.2026. Gültig bis 31.12.2026.'),{expires:null});
+  assert.deepEqual(findCoupon('Rabattcode SAVE20 und Aktionscode SAVE30','Gültig bis 31.12.2026.'),{expires:null});
+  assert.equal(findCoupon('Heute im Angebot','20 Prozent Rabatt, kein Code nötig.'),null);
+});

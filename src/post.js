@@ -1,20 +1,29 @@
 'use strict';
 
 const {createHash,randomUUID}=require('node:crypto');
-const {createGarlic,validate,isoDate,types,kinds,defaultPrompts}=require('./garlic');
+const {createGarlic,analyzeDocument,isoDate,types,kinds,defaultPrompts}=require('./garlic');
 const {positiveId}=require('./paperless');
+const {parseDraft}=require('./post-correspondence');
 
 const statuses=['open','progress','waiting','done'];
 const priorities=['low','normal','high'];
+const documentScope=' FROM post_documents d WHERE scope=? AND visible=1 AND ';
+const newestUpdated=' ORDER BY updated DESC,id DESC';
+const cancellationEligible="COALESCE(json_extract(d.analysis,'$.type'),'')<>'invoice'";
 const filters={
   new:"review IN ('queued','running')",
   review:"review IN ('manual','failed')",
   open:"EXISTS (SELECT 1 FROM post_tasks t WHERE t.document_id=d.id AND t.scope=d.scope AND t.status<>'done')",
   payments:"review='passed' AND payment IS NOT NULL AND paid_at IS NULL",
-  deadlines:"EXISTS (SELECT 1 FROM post_tasks t WHERE t.document_id=d.id AND t.scope=d.scope AND t.status<>'done' AND t.due IS NOT NULL)",
+  deadlines:"(EXISTS (SELECT 1 FROM post_tasks t WHERE t.document_id=d.id AND t.scope=d.scope AND t.status<>'done' AND t.due IS NOT NULL) OR ("+cancellationEligible+" AND json_extract(d.analysis,'$.cancellation.due') IS NOT NULL) OR json_array_length(d.analysis,'$.section_deadlines')>0)",
+  cancellations:cancellationEligible+" AND json_extract(d.analysis,'$.cancellation.priority') IS NOT NULL",
   done:"EXISTS (SELECT 1 FROM post_tasks t WHERE t.document_id=d.id AND t.scope=d.scope AND t.status='done')",
   all:'1=1'
 };
+filters.actionable='('+filters.open+' OR '+filters.payments+" OR json_array_length(d.analysis,'$.proposals')>0"+
+  " OR (review='passed' AND "+cancellationEligible+" AND (json_extract(analysis,'$.cancellation.due') IS NOT NULL OR "+
+  "json_extract(analysis,'$.cancellation.draft_recommended')=1) AND NOT EXISTS "+
+  "(SELECT 1 FROM post_tasks t WHERE t.scope=d.scope AND t.document_id=d.id AND t.kind='cancel' AND t.status='done')))";
 const today=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Berlin',year:'numeric',month:'2-digit',day:'2-digit'}).format();
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const error=(message,status=400)=>Object.assign(new Error(message),{status});
@@ -24,7 +33,7 @@ function archiveState(doc) {
   return doc.has_file?'complete':'metadata';
 }
 
-function createWorkflow({db,atomic,paperless,approved,config=process.env,garlic=createGarlic(config)}) {
+function createWorkflow({db,atomic,paperless,approved,correspondence,config=process.env,garlic=createGarlic(config)}) {
   db.exec(
     "CREATE TABLE IF NOT EXISTS post_documents ("+
     "scope TEXT NOT NULL, id INTEGER NOT NULL, title TEXT NOT NULL, modified TEXT NOT NULL, visible INTEGER NOT NULL DEFAULT 1, "+
@@ -41,11 +50,17 @@ function createWorkflow({db,atomic,paperless,approved,config=process.env,garlic=
     "event TEXT NOT NULL, detail TEXT, at TEXT NOT NULL, FOREIGN KEY(scope,document_id) REFERENCES post_documents(scope,id));"+
     "CREATE INDEX IF NOT EXISTS post_event_document ON post_events(scope,document_id,id);"
   );
+  if (!db.prepare("PRAGMA table_info(post_documents)").all().some(column=>column.name==='paperless_type'))
+    db.exec('ALTER TABLE post_documents ADD COLUMN paperless_type INTEGER');
+  if (!db.prepare("PRAGMA table_info(post_tasks)").all().some(column=>column.name==='details'))
+    db.exec('ALTER TABLE post_tasks ADD COLUMN details TEXT');
   const enabled=config.HOM_POST_ENABLED==='1';
   const intervalRaw=Number(config.HOM_POST_INTERVAL_SECONDS||60);
   const interval=Number.isFinite(intervalRaw)?Math.min(3600,Math.max(15,intervalRaw))*1000:60000;
   let current=null;
   let lastSync=null;
+  let lastDiscoveryAt=0;
+  let lastFullDiscoveryAt=0;
   let lastError=null;
   let timer;
 
@@ -81,33 +96,35 @@ function createWorkflow({db,atomic,paperless,approved,config=process.env,garlic=
     return out;
   }
 
-  async function discover(s) {
+  async function discover(s,full) {
     const found=new Map();
     for (let page=1;;page++) {
-      const result=await paperless.workflowPage(page);
+      const result=await paperless.workflowPage(page,!full);
       for (const doc of result.documents) found.set(doc.id,doc);
-      if (!result.next) break;
+      if (!full||!result.next) break;
       if (page>=4000) throw error('Paperless liefert zu viele Seiten für einen Abgleich.',502);
     }
     if (!approved()||scope()!==s) return;
     atomic(()=>{
-      const known=db.prepare('SELECT id,modified,visible FROM post_documents WHERE scope=?').all(s);
+      const known=db.prepare('SELECT id,modified,visible,paperless_type FROM post_documents WHERE scope=?').all(s);
       const prior=new Map(known.map(doc=>[doc.id,doc]));
-      const insert=db.prepare('INSERT INTO post_documents(scope,id,title,modified,archive) VALUES(?,?,?,?,?)');
+      const insert=db.prepare('INSERT INTO post_documents(scope,id,title,modified,archive,paperless_type) VALUES(?,?,?,?,?,?)');
+      const setType=db.prepare('UPDATE post_documents SET paperless_type=? WHERE scope=? AND id=?');
       const update=db.prepare(
         "UPDATE post_documents SET visible=1,title=?,modified=?,archive=?,review='queued',attempts=0,retry_at=0,lease=NULL,lease_until=NULL,updated=? WHERE scope=? AND id=?"
       );
       for (const doc of found.values()) {
         const previous=prior.get(doc.id);
         if (!previous) {
-          insert.run(s,doc.id,doc.title,doc.modified,archiveState(doc));
+          insert.run(s,doc.id,doc.title,doc.modified,archiveState(doc),doc.document_type);
           event(s,doc.id,'HOME','discovered');
         } else if (!previous.visible||previous.modified!==doc.modified) {
           update.run(doc.title,doc.modified,archiveState(doc),isoNow(),s,doc.id);
           event(s,doc.id,'HOME','queued_change');
         }
+        if (previous&&previous.paperless_type!==doc.document_type) setType.run(doc.document_type,s,doc.id);
       }
-      for (const doc of known) if (doc.visible&&!found.has(doc.id)) {
+      for (const doc of known) if (full&&doc.visible&&!found.has(doc.id)) {
         db.prepare('UPDATE post_documents SET visible=0,lease=NULL,lease_until=NULL WHERE scope=? AND id=?').run(s,doc.id);
         event(s,doc.id,'HOME','access_removed');
       }
@@ -119,7 +136,7 @@ function createWorkflow({db,atomic,paperless,approved,config=process.env,garlic=
       const now=Date.now();
       const row=db.prepare(
         "SELECT * FROM post_documents WHERE scope=? AND visible=1 AND "+
-        "((review='queued' AND retry_at<=?) OR (review='running' AND lease_until<=?)) ORDER BY attempts,id LIMIT 1"
+        "((review='queued' AND retry_at<=?) OR (review='running' AND lease_until<=?)) ORDER BY id DESC LIMIT 1"
       ).get(s,now,now);
       if (!row) return null;
       row.lease=randomUUID();
@@ -149,6 +166,7 @@ function createWorkflow({db,atomic,paperless,approved,config=process.env,garlic=
     const issues=result.issues.slice();
     const tasks=db.prepare('SELECT * FROM post_tasks WHERE scope=? AND document_id=?').all(s,row.id);
     const expected=new Map(result.actions.map(task=>[task.kind,task]));
+    const manuallyConfirmedPayment=tasks.some(task=>task.kind==='pay'&&task.custom)&&row.payment;
     if (!issues.length&&tasks.some(task=>!task.custom&&task.status!=='done'&&!expected.has(task.kind)))
       issues.push('Die neue Analyse weicht von einem offenen Vorgang ab.');
     const newPayment=result.payment?JSON.stringify({...result.payment,invoice_number:result.data.invoice_number,recipient:result.data.payment_recipient}):null;
@@ -160,15 +178,20 @@ function createWorkflow({db,atomic,paperless,approved,config=process.env,garlic=
         "ON CONFLICT(scope,document_id,kind) DO UPDATE SET description=excluded.description,priority=excluded.priority,due=excluded.due "+
         "WHERE post_tasks.custom=0 AND post_tasks.status<>'done' AND (post_tasks.description<>excluded.description OR post_tasks.priority<>excluded.priority OR post_tasks.due IS NOT excluded.due)"
       );
-      for (const task of result.actions) {
-        if (task.kind==='pay'&&row.paid_at) continue;
+      for (const task of result.actions.filter(task=>task.kind==='pay')) {
+        if (row.paid_at||manuallyConfirmedPayment) continue;
         const changed=insert.run(s,row.id,task.kind,kinds[task.kind],task.description,task.priority,task.due);
         if (changed.changes) event(s,row.id,'HOME','task_upsert',task.kind);
       }
     }
     const review=issues.length?'manual':'passed';
     const archive=archiveState(doc);
-    setResult(row,review,archive,issues.join(' ')||null,digest,JSON.stringify(result.data),issues.length?row.payment:newPayment);
+    const dismissed_proposals=JSON.parse(row.analysis||'{}').dismissed_proposals||[];
+    const proposals=result.actions.filter(task=>task.kind!=='pay'&&!dismissed_proposals.includes(task.kind)&&
+      !tasks.some(existing=>existing.kind===task.kind||JSON.parse(existing.details||'{}').task_type===task.kind));
+    const analysis={...result.data,proposals,dismissed_proposals};
+    setResult(row,review,archive,issues.join(' ')||null,digest,JSON.stringify(analysis),
+      issues.length||manuallyConfirmedPayment?row.payment:newPayment);
     event(s,row.id,'HOME',review,issues.join(' ')||null);
   }
 
@@ -197,16 +220,21 @@ function createWorkflow({db,atomic,paperless,approved,config=process.env,garlic=
         });
         return;
       }
-      if (!content.trim()||content.length>16000) {
-        const issue=content.trim()?'OCR-Text überschreitet das Verarbeitungslimit.':'Paperless stellt noch keinen OCR-Text bereit.';
-        if (!content.trim()&&row.attempts<2) throw Object.assign(error(issue,502),{code:'ocr_pending'});
+      if (!content.trim()) {
+        const issue='Paperless stellt noch keinen OCR-Text bereit.';
+        if (row.attempts<2) throw Object.assign(error(issue,502),{code:'ocr_pending'});
         finish(row,()=>{
           setResult(row,'manual',archiveState(raw),issue,digest,null,row.payment);
           event(row.scope,row.id,'HOME','manual',issue);
         });
         return;
       }
-      const result=validate(await garlic.analyze(input,prompts()),content);
+      const result=await analyzeDocument(garlic,input,prompts(),today(),()=>{
+        if (!ready()||scope()!==row.scope) return false;
+        return Boolean(db.prepare('UPDATE post_documents SET lease_until=? WHERE scope=? AND id=? AND visible=1 AND lease=?')
+          .run(Date.now()+600000,row.scope,row.id,row.lease).changes);
+      });
+      if (!result) return;
       const confirmed=await paperless.workflowDocument(row.id);
       if (confirmed.modified!==raw.modified||confirmed.content!==content) {
         finish(row,()=>{
@@ -216,7 +244,33 @@ function createWorkflow({db,atomic,paperless,approved,config=process.env,garlic=
         });
         return;
       }
-      finish(row,()=>saveResult(row,raw,digest,result));
+      let archived=confirmed;
+      const canWrite=()=>{
+        if (!ready()||scope()!==row.scope) return false;
+        return Boolean(db.prepare('SELECT 1 FROM post_documents WHERE scope=? AND id=? AND visible=1 AND lease=?')
+          .get(row.scope,row.id,row.lease));
+      };
+      if (result.data.type==='invoice') {
+        archived=await paperless.applyInvoiceMetadata(confirmed,result.data,canWrite,{requireExistingType:result.issues.length>0});
+      } else {
+        archived=await paperless.applyDocumentTitle(confirmed,result.data,types[result.data.type],canWrite);
+      }
+      if (!archived||archived.content!==content) {
+        finish(row,()=>{
+          db.prepare("UPDATE post_documents SET review='queued',lease=NULL,lease_until=NULL WHERE scope=? AND id=?")
+            .run(row.scope,row.id);
+        });
+        return;
+      }
+      const savedDigest=hash({...input,title:archived.title,created:archived.created,
+        correspondent:archived.correspondent,document_type:archived.document_type});
+      finish(row,()=>{
+        db.prepare('UPDATE post_documents SET modified=?,title=? WHERE scope=? AND id=?')
+          .run(archived.modified,archived.title,row.scope,row.id);
+        saveResult(row,archived,savedDigest,result);
+        event(row.scope,row.id,'HOME',archived.title!==confirmed.title?'title_updated':'title_skipped',
+          archived.naming_note||null);
+      });
     } catch (err) {
       finish(row,()=>{
         if (err.status===403||err.status===404) {
@@ -235,31 +289,98 @@ function createWorkflow({db,atomic,paperless,approved,config=process.env,garlic=
     }
   }
 
-  function sync() {
+  function sync(forceDiscovery=false) {
     if (!ready()||current) return current;
     const s=scope();
     current=(async()=>{
       try {
-        await discover(s);
+        if (forceDiscovery||Date.now()-lastDiscoveryAt>=interval) {
+          await discover(s,forceDiscovery);
+          lastDiscoveryAt=Date.now();
+          if (forceDiscovery) lastFullDiscoveryAt=lastDiscoveryAt;
+        }
         lastSync=isoNow();
         lastError=null;
         for (let count=0;count<10&&ready();count++) {
+          if (Date.now()-lastDiscoveryAt>=interval) {
+            await discover(s,false);
+            lastDiscoveryAt=Date.now();
+          }
           const row=take(s);
           if (!row) break;
           await process(row);
           const pending=db.prepare('SELECT attempts FROM post_documents WHERE scope=? AND id=?').get(s,row.id);
           if (pending?.attempts>0) break; // Keep the rest of the queue intact during an upstream outage.
         }
+        if (ready()&&Date.now()-lastFullDiscoveryAt>=Math.max(interval,300000)) {
+          await discover(s,true);
+          lastFullDiscoveryAt=Date.now();
+        }
       } catch (err) {
         lastError=err.status?err.message:'Der Posteingang konnte nicht abgeglichen werden.';
-      } finally { current=null; }
-    })();
+      }
+    })().finally(()=>{ current=null; });
     return current;
   }
 
   function status() {
     return {enabled,configured:Boolean(scope()),approved:approved(),garlic_ready:garlic.ready,model:garlic.model,
-      running:Boolean(current),last_sync:lastSync,error:lastError};
+      readable_archive:Boolean(paperless.readableWorkflow),interval_seconds:interval/1000,
+      running:Boolean(current),last_sync:lastSync,error:lastError,activity:garlic.activity?.()};
+  }
+
+  function actionableCount() {
+    if (!enabled||!scope()||!approved()) return 0;
+    return db.prepare('SELECT COUNT(*) AS n FROM post_documents d WHERE scope=? AND visible=1 AND '+filters.actionable)
+      .get(scope()).n;
+  }
+
+  function queue(filter='all',page=1) {
+    if (!['all','gmail','document','unknown'].includes(filter)&&!Object.hasOwn(types,filter)||
+        !Number.isSafeInteger(page)||page<1||page>100000) throw error('Ungültiger Warteschlangenfilter.');
+    const {active,waiting,recent}=garlic.jobs?.()??{active:null,waiting:[],recent:[]};
+    const documentsAllowed=Boolean(approved()&&scope());
+    const matches=job=>(job.kind==='gmail'||documentsAllowed)&&(filter==='all'||filter===job.kind||
+      (job.kind==='document'&&filter===(job.type??'unknown')));
+    const inFlight=[...(active?[{...active,status:'running'}]:[]),
+      ...waiting.map(job=>({...job,status:'waiting'}))].filter(matches);
+    const excluded=[active,...waiting].filter(job=>job?.kind==='document'&&Number.isSafeInteger(job.id)).map(job=>job.id);
+    const limit=25;
+    const offset=(page-1)*limit;
+    let queued=[],total=0;
+    if (documentsAllowed&&filter!=='gmail') {
+      const invoiceType=Number(config.HOM_POST_INVOICE_TYPE_ID);
+      const type=Number.isSafeInteger(invoiceType)&&invoiceType>0
+        ?"COALESCE(json_extract(analysis,'$.type'),CASE WHEN paperless_type="+invoiceType+" THEN 'invoice' END)"
+        :"json_extract(analysis,'$.type')";
+      const where=" FROM post_documents WHERE scope=? AND visible=1 AND review IN ('queued','running')"+
+        (excluded.length?' AND id NOT IN ('+excluded.map(()=>'?').join(',')+')':'')+
+        (filter==='unknown'?' AND '+type+' IS NULL':Object.hasOwn(types,filter)?' AND '+type+'=?':'');
+      const args=[scope(),...excluded,...(Object.hasOwn(types,filter)?[filter]:[])];
+      total=db.prepare('SELECT COUNT(*) AS n'+where).get(...args).n;
+      const available=limit-Math.max(0,Math.min(limit,inFlight.length-offset));
+      queued=db.prepare("SELECT id,title,'document' AS kind,"+type+" AS type,retry_at"+where+
+        ' ORDER BY (retry_at>?) ASC,id DESC LIMIT ? OFFSET ?')
+        .all(...args,Date.now(),available,Math.max(0,offset-inFlight.length))
+        .map(job=>({...job,status:job.retry_at>Date.now()?'retry':'waiting'}));
+    }
+    return {items:[...inFlight.slice(offset,offset+limit),...queued],total:inFlight.length+total,
+      page,page_size:limit,recent:recent.filter(matches)};
+  }
+
+  function recheckAll(actor) {
+    const s=requireAccess();
+    if (!garlic.ready||!lastSync) throw error('Vor der Nachprüfung muss ein Paperless-Abgleich erfolgreich abgeschlossen sein.',503);
+    const rows=atomic(()=>{
+      const queued=db.prepare(
+        "UPDATE post_documents SET review='queued',digest=NULL,retry_at=0,attempts=0,issue=NULL,updated=? "+
+        "WHERE scope=? AND visible=1 AND review NOT IN ('running','queued') RETURNING id"
+      ).all(isoNow(),s);
+      for (const row of queued) event(s,row.id,actor,'manual_retry');
+      return queued.length;
+    });
+    sync();
+    return {queued:rows};
   }
 
   function viewDocument(row) {
@@ -268,25 +389,36 @@ function createWorkflow({db,atomic,paperless,approved,config=process.env,garlic=
   }
 
   function tasksFor(s,id) {
-    return db.prepare('SELECT id,kind,title,description,priority,due,status FROM post_tasks WHERE scope=? AND document_id=? ORDER BY status=? , due IS NULL,due,id')
-      .all(s,id,'done');
+    return db.prepare('SELECT id,kind,title,description,priority,due,status,details FROM post_tasks WHERE scope=? AND document_id=? ORDER BY status=? , due IS NULL,due,id')
+      .all(s,id,'done').map(({details,...task})=>({...task,...JSON.parse(details||'{}')}));
   }
 
   function overview(category='open',page=1) {
     const state=status();
-    if (!state.enabled||!state.configured||!state.approved||!lastSync) return {state,counts:{},items:[],page:1,total:0};
+    if (!state.enabled||!state.configured||!state.approved) return {state,counts:{},items:[],page:1,total:0};
     if (!Object.hasOwn(filters,category)||!Number.isSafeInteger(page)||page<1||page>100000)
       throw error('Ungültiger Filter.');
     const s=scope();
-    const base=' FROM post_documents d WHERE scope=? AND visible=1 AND ';
     const counts=Object.fromEntries(Object.entries(filters).map(([key,rule])=>
-      [key,db.prepare('SELECT COUNT(*) AS n'+base+rule).get(s).n]));
-    const order=category==='deadlines'||category==='open'
-      ?" ORDER BY (SELECT MIN(t.due) FROM post_tasks t WHERE t.scope=d.scope AND t.document_id=d.id AND t.status<>'done') NULLS LAST,d.id DESC"
-      :category==='payments'?" ORDER BY json_extract(payment,'$.due') NULLS LAST,d.id DESC":" ORDER BY updated DESC,id DESC";
-    const rows=db.prepare('SELECT *'+base+filters[category]+order+' LIMIT 25 OFFSET ?').all(s,(page-1)*25);
+      [key,db.prepare('SELECT COUNT(*) AS n'+documentScope+rule).get(s).n]));
+    const taskDue="(SELECT MIN(t.due) FROM post_tasks t WHERE t.scope=d.scope AND t.document_id=d.id AND t.status<>'done')";
+    const cancellationDue="json_extract(d.analysis,'$.cancellation.due')";
+    const sectionDue="json_extract(d.analysis,'$.section_deadlines[0].due')";
+    const order=category==='cancellations'
+      ?" ORDER BY CASE json_extract(d.analysis,'$.cancellation.priority') WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END,"+cancellationDue+" NULLS LAST,d.id DESC"
+      :category==='deadlines'
+        ?" ORDER BY NULLIF(MIN(COALESCE("+taskDue+",'9999-12-31'),COALESCE("+cancellationDue+",'9999-12-31'),COALESCE("+sectionDue+",'9999-12-31')),'9999-12-31') NULLS LAST,d.id DESC"
+        :category==='open'?" ORDER BY "+taskDue+" NULLS LAST,d.id DESC"
+          :category==='payments'?" ORDER BY json_extract(payment,'$.due') NULLS LAST,d.id DESC":newestUpdated;
+    const rows=db.prepare('SELECT *'+documentScope+filters[category]+order+' LIMIT 25 OFFSET ?').all(s,(page-1)*25);
     return {state,counts,items:rows.map(row=>({...viewDocument(row),tasks:tasksFor(s,row.id)})),
       page,total:counts[category],today:today()};
+  }
+
+  function reviewBatch() {
+    const s=requireAccess();
+    const rows=db.prepare('SELECT id'+documentScope+filters.actionable+newestUpdated).all(s);
+    return {ids:rows.map(row=>row.id)};
   }
 
   async function accessible(id) {
@@ -301,8 +433,47 @@ function createWorkflow({db,atomic,paperless,approved,config=process.env,garlic=
 
   async function detail(id) {
     const {row,raw}=await accessible(id);
-    return {...viewDocument(row),url:raw.url,tasks:tasksFor(row.scope,row.id),
+    const tasks=tasksFor(row.scope,row.id).map(task=>({...task,mail:correspondence?.history(task.id)||[]}));
+    return {...viewDocument(row),url:raw.url,tasks,mail_ready:Boolean(correspondence?.ready),mail_error:correspondence?.status()||null,
       history:db.prepare('SELECT actor,event,detail,at FROM post_events WHERE scope=? AND document_id=? ORDER BY id DESC LIMIT 100').all(row.scope,row.id)};
+  }
+
+  async function preview(id) {
+    const {row,raw}=await accessible(id);
+    const binary=await paperless.workflowPreview(raw);
+    if (requireAccess()!==row.scope) throw error('Die Paperless-Freigabe hat sich geändert.',409);
+    return binary;
+  }
+
+  async function correspond(id,taskId,input,actor) {
+    const {row}=await accessible(id);
+    const task=db.prepare('SELECT * FROM post_tasks WHERE scope=? AND document_id=? AND id=?')
+      .get(row.scope,row.id,positiveId(taskId,'Aufgabe'));
+    if (!task) throw error('Aufgabe nicht gefunden.',404);
+    if (!correspondence) throw error('Korrespondenz ist noch nicht eingerichtet.',503);
+    switch (input?.action) {
+      case 'draft': {
+        const details=JSON.parse(task.details||'{}');
+        details.draft=parseDraft(input);
+        details.draft.attachment=input.attachment===true;
+        db.prepare('UPDATE post_tasks SET details=?,custom=1 WHERE id=?').run(JSON.stringify(details),task.id);
+        return {notice:'E-Mail-Entwurf gespeichert.'};
+      }
+      case 'send': {
+        const result=await correspondence.send(task,input,()=>preview(row.id));
+        event(row.scope,row.id,actor,'mail_send',result.notice);
+        return result;
+      }
+      case 'sync':
+        return {notice:await correspondence.sync(task.id)?'Gmail abgeglichen.':'Gmail konnte nicht abgeglichen werden.'};
+      case 'link':
+        return correspondence.link(task,input);
+      case 'read':
+        correspondence.markRead(task.id);
+        return {notice:'Antwort als gelesen markiert.'};
+      default:
+        throw error('Unbekannte Korrespondenzaktion.');
+    }
   }
 
   function parseTask(input) {
@@ -319,6 +490,28 @@ function createWorkflow({db,atomic,paperless,approved,config=process.env,garlic=
     const {row,raw}=await accessible(id);
     const s=row.scope;
     id=row.id;
+    if (body.action==='rename') {
+      const data=JSON.parse(row.analysis||'{}');
+      const snapshot={id,content:raw.content,title:raw.title,created:raw.created,
+        correspondent:raw.correspondent,document_type:raw.document_type};
+      if (row.review!=='passed'||row.digest!==hash(snapshot)||row.modified!==raw.modified)
+        throw error('Die aktuelle Dokumentfassung muss zuerst bestätigt werden.',409);
+      const stillCurrent=()=>approved()&&scope()===s&&Boolean(db.prepare(
+        "SELECT 1 FROM post_documents WHERE scope=? AND id=? AND visible=1 AND digest=? AND review='passed'"
+      ).get(s,id,row.digest));
+      const renamed=data.type==='invoice'?
+        await paperless.applyInvoiceMetadata(raw,data,stillCurrent):
+        await paperless.applyDocumentTitle(raw,data,types[data.type],stillCurrent);
+      if (!renamed||renamed.content!==raw.content||!stillCurrent()) throw error('Das Dokument hat sich geändert.',409);
+      atomic(()=>{
+        db.prepare('UPDATE post_documents SET title=?,modified=?,archive=?,digest=?,updated=? WHERE scope=? AND id=?')
+          .run(renamed.title,renamed.modified,archiveState(renamed),
+            hash({...snapshot,title:renamed.title,created:renamed.created,correspondent:renamed.correspondent,document_type:renamed.document_type}),
+            isoNow(),s,id);
+        event(s,id,actor,renamed.title!==raw.title?'title_updated':'title_skipped',renamed.naming_note||null);
+      });
+      return {ok:true,notice:renamed.title!==raw.title?'Paperless-Titel aktualisiert.':renamed.naming_note};
+    }
     atomic(()=>{
       const latest=db.prepare('SELECT * FROM post_documents WHERE scope=? AND id=? AND visible=1').get(s,id);
       if (!latest) throw error('Dokument im Posteingang nicht verfügbar.',409);
@@ -374,20 +567,61 @@ function createWorkflow({db,atomic,paperless,approved,config=process.env,garlic=
           db.prepare("UPDATE post_tasks SET status='done' WHERE scope=? AND document_id=? AND kind='pay'").run(s,id);
           event(s,id,actor,'payment_confirmed','Zahlungsaufgabe abgeschlossen. Weitere Aufgaben bleiben ihrem jeweiligen Status zugeordnet.');
           break;
+        case 'discard_proposal': {
+          if (latest.review==='queued'||latest.review==='running'||raw.modified!==latest.modified)
+            throw error('Die aktuelle Dokumentfassung muss zuerst geprüft werden.',409);
+          const analysis=JSON.parse(latest.analysis||'{}');
+          if (!analysis.proposals?.some(proposal=>proposal.kind===body.task_type)) return;
+          analysis.proposals=analysis.proposals.filter(proposal=>proposal.kind!==body.task_type);
+          analysis.dismissed_proposals=[...new Set([...(analysis.dismissed_proposals||[]),body.task_type])];
+          db.prepare('UPDATE post_documents SET analysis=?,updated=? WHERE scope=? AND id=?').run(JSON.stringify(analysis),isoNow(),s,id);
+          event(s,id,actor,'proposal_discarded',body.task_type);
+          break;
+        }
         case 'task': {
           const fields=parseTask(body);
+          const type=body.task_type||'other';
+          if (!Object.hasOwn(kinds,type)) throw error('Ungültige Aufgabenart.');
+          const analysis=JSON.parse(latest.analysis||'{}');
+          if (body.proposal&&(latest.review==='queued'||latest.review==='running'||raw.modified!==latest.modified))
+            throw error('Die aktuelle Dokumentfassung muss zuerst geprüft werden.',409);
+          const address=String(body.draft_email??'').trim();
+          if (type==='repair'&&address&&(address.length>254||!(/^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/).test(address)))
+            throw error('Die E-Mail-Adresse ist ungültig.');
+          const draft=type==='repair'?{
+            email:body.draft_email===undefined?undefined:address||null,
+            recipient:String(body.draft_recipient||analysis.sender||'').trim().slice(0,180),
+            subject:String(body.draft_subject||fields.title).trim().slice(0,180),
+            text:String(body.draft_text||[
+              'Guten Tag,',
+              analysis.invoice_number?'ich beziehe mich auf Ihre Rechnung '+analysis.invoice_number+'.':'ich beziehe mich auf das zugehörige Dokument.',
+              'Bitte prüfen Sie den beschriebenen Reparaturbedarf und senden Sie mir ein Angebot oder einen Terminvorschlag.',
+              fields.description,
+              'Mit freundlichen Grüßen'
+            ].filter(Boolean).join('\n\n')).slice(0,6000)
+          }:null;
+          const details={task_type:type,draft};
           if (body.task_id!==undefined) {
             const taskId=positiveId(body.task_id,'Aufgabe');
             const previous=db.prepare('SELECT * FROM post_tasks WHERE scope=? AND document_id=? AND id=?').get(s,id,taskId);
             if (!previous) throw error('Aufgabe nicht gefunden.',404);
             if (latest.paid_at&&previous.kind==='pay'&&body.status!=='done') throw error('Diese Zahlung wurde bereits bestätigt.',409);
-            db.prepare('UPDATE post_tasks SET title=?,description=?,priority=?,due=?,status=?,custom=1 WHERE id=?')
-              .run(fields.title,fields.description,body.priority,fields.due,body.status,taskId);
+            const oldDraft=JSON.parse(previous.details||'{}').draft;
+            if (oldDraft&&body.draft_subject===undefined&&body.draft_text===undefined&&body.draft_email===undefined)
+              details.draft=oldDraft;
+            else if (draft&&draft.email===undefined) draft.email=oldDraft?.email;
+            db.prepare('UPDATE post_tasks SET title=?,description=?,priority=?,due=?,status=?,details=?,custom=1 WHERE id=?')
+              .run(fields.title,fields.description,body.priority,fields.due,body.status,JSON.stringify(details),taskId);
             event(s,id,actor,'task_edited',taskId+': '+previous.status+' → '+body.status);
           } else {
-            const added=db.prepare('INSERT INTO post_tasks(scope,document_id,kind,title,description,priority,due,status,custom) VALUES(?,?,?,?,?,?,?,?,1)')
-              .run(s,id,'manual:'+randomUUID(),fields.title,fields.description,body.priority,fields.due,body.status);
-            event(s,id,actor,'task_created',String(added.lastInsertRowid));
+            if (body.proposal&&!analysis.proposals?.some(proposal=>proposal.kind===type)) return;
+            const added=db.prepare('INSERT INTO post_tasks(scope,document_id,kind,title,description,priority,due,status,details,custom) VALUES(?,?,?,?,?,?,?,?,?,1) ON CONFLICT(scope,document_id,kind) DO NOTHING')
+              .run(s,id,body.proposal?type:'manual:'+randomUUID(),fields.title,fields.description,body.priority,fields.due,body.status,JSON.stringify(details));
+            if (added.changes) event(s,id,actor,'task_created',String(added.lastInsertRowid));
+            if (body.proposal) {
+              analysis.proposals=analysis.proposals.filter(proposal=>proposal.kind!==type);
+              db.prepare('UPDATE post_documents SET analysis=?,updated=? WHERE scope=? AND id=?').run(JSON.stringify(analysis),isoNow(),s,id);
+            }
           }
           break;
         }
@@ -406,7 +640,7 @@ function createWorkflow({db,atomic,paperless,approved,config=process.env,garlic=
   }
 
   function stop() { clearInterval(timer);timer=null; }
-  return {status,overview,detail,change,prompts,savePrompts,sync,start,stop};
+  return {status,actionableCount,queue,overview,reviewBatch,detail,preview,correspond,change,prompts,savePrompts,recheckAll,sync,start,stop};
 }
 
 module.exports={createWorkflow};

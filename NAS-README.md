@@ -4,12 +4,11 @@
 
 ## Auf der UGREEN installieren oder aktualisieren
 
-1. Sicherung der HOM-Daten (in der App: Backup-Export; zusätzlich Docker-Volume `hom_data`) anlegen.
-2. Das bestehende Projekt **hom** unter UGREEN Docker bearbeiten. **Kein zweites Projekt** anlegen und **keine Volumes löschen**.
-3. Die komplette YAML aus [compose-ugreen-login.yaml](compose-ugreen-login.yaml) einsetzen. Sie bezieht `ghcr.io/kesselbuettner-dot/hom:latest` und startet Caddy nur noch als HTTPS-Proxy.
-4. Die bestehende lokale `.env` mit `HOM_PASSWORD_HASH` **nicht ändern**. Es wird derselbe Hash jetzt im App-Container verwendet. Die Datei muss im Compose-Projektordner liegen.
-5. Das Projekt neu bereitstellen und das Image aktualisieren (nach einem erfolgreichen GitHub-Actions-Build).
-6. Unter `https://villa-kunterbunt.net` soll nun **eine grafische Anmeldeseite** erscheinen. Nutzer `hom`, bisheriges Passwort. Bei einem Browserdialog ist der alte Caddy-Basic-Auth-Code noch aktiv.
+1. Für Updates das bestehende UGREEN-Docker-Projekt **hom** und sein Datenvolume `hom_data` verwenden. Die Zugangsdaten, Bind-Mounts, Volumes und Einstellungen für Paperless und Gmail bleiben in der vorhandenen NAS-Konfiguration.
+2. Unter [GitHub Actions](https://github.com/kesselbuettner-dot/HOM/actions) den erfolgreichen Lauf **HOM - Docker Image veröffentlichen** für den gewünschten Commit prüfen. Der Lauf testet den Code und veröffentlicht `latest` sowie `sha-<vollständiger Commit-SHA>`.
+3. Bei der einmaligen Umstellung im vorhandenen Dienst **app** `image: ghcr.io/kesselbuettner-dot/hom:latest` und `pull_policy: always` setzen. Wenn dieser Dienst bislang lokal gebaut wurde, seinen `build:`-Abschnitt entfernen. Die restliche Compose-Konfiguration beibehalten.
+4. In UGREEN das Projekt neu bereitstellen. Compose ruft das Registry-Image ab. Für spätere Updates genügt nach grünem Build eine erneute Bereitstellung. Danach Anmeldung, Dokumentenvorschau und den Versandentwurf prüfen.
+5. Für ein Rollback im Dienst **app** den festen `sha-...`-Tag einer bereits getesteten Version eintragen und erneut bereitstellen.
 
 Status per SSH:
 ```bash
