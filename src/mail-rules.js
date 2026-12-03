@@ -73,7 +73,7 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
     db.prepare('DELETE FROM mail_rule_checks WHERE account=?').run(account);
     return status();
   }
-  async function sync(client,mailboxes,garlic){
+  async function sync(client,mailboxes,garlic,{fullSince=0}={}){
     const snapshot=JSON.stringify(rules),policy=JSON.parse(snapshot);
     const trash=mailboxes.find(box=>box.specialUse==='\\Trash')?.path;
     if(!trash||!client.capabilities.has('MOVE'))throw new Error('Gmail-Papierkorb ist nicht verfügbar.');
@@ -81,12 +81,19 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
     progress={stage:'Posteingang lesen',checked:0,moved:0,remaining:0,total:0,scanned:0,processed:0,startedAt:clock(),updatedAt:clock(),finishedAt:null};
     lastError=null;
     const checkpoint=()=>{progress.updatedAt=clock();persist();};
-    const retry=message=>remember.run(account,message.emailId,clock()-DAY+600000,null);
+    // Negative timestamps are deferred attempts, not completed checks.
+    const retry=(message,at=clock()+600000)=>remember.run(account,message.emailId,-at,null);
     const trackingNumber=hasTrackingNumber;
     const candidates=[];
     async function finish(item,category){
       if(JSON.stringify(rules)!==snapshot)return;
       const {message,coupon,full}=item;
+      const markRead=async latest=>{
+        if(latest?.emailId!==message.emailId||!(latest.labels instanceof Set)||
+          isProtected(latest)||latest.flags?.has('\\Seen'))return;
+        if(!await client.messageFlagsAdd(latest.uid,['\\Seen'],uid))
+          throw new Error('Gmail-Lesestatus konnte nicht gesetzt werden.');
+      };
 
       if(category){
         const rule=policy.categories[category],received=+new Date(message.internalDate);
@@ -103,12 +110,18 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
               try{
                 await client.mailboxOpen(trash);
                 const found=await client.search({emailId:message.emailId},uid);
-                if(!found?.length)throw new Error('Gmail hat die Mail nicht im Papierkorb bestätigt.');
+                if(found?.length!==1)throw new Error('Gmail hat die Mail nicht im Papierkorb bestätigt.');
+                const destination=await client.fetchOne(found[0],meta,uid);
+                await markRead(destination);
               }finally{await client.mailboxOpen('INBOX');}
             }
             db.prepare('INSERT INTO mail_rule_moves(account,message_id,moved_at,category,verified) VALUES(?,?,?,?,1) ON CONFLICT(account,message_id) DO UPDATE SET moved_at=excluded.moved_at,category=excluded.category,verified=1').run(account,message.emailId,clock(),category);
             progress.moved++;
           }
+        }else if(['advertising','newsletter','social'].includes(category)&&
+          !(rule.keepCodes&&coupon&&!couponExpired(coupon.expires,clock()))&&
+          !(rule.keepTracking&&trackingNumber(full))&&JSON.stringify(rules)===snapshot){
+          await markRead(await client.fetchOne(message.uid,meta,uid));
         }
       }
       remember.run(account,message.emailId,clock(),category);
@@ -153,7 +166,7 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
       candidates.length=0;
     }
     try{
-      const ids=await client.search({all:true},uid);
+      const ids=await client.search(fullSince?{all:true}:{seen:false},uid);
       progress.total=ids.length;checkpoint();
       const promotions=new Set(await client.search({gmraw:'category:promotions'},uid));
       const social=new Set(await client.search({gmraw:'category:social'},uid)),pending=[];
@@ -163,7 +176,9 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
           progress.scanned++;
           if(!message.emailId){progress.processed++;continue;}
           const checkedAt=checked.get(account,message.emailId)?.checked_at||0;
-          if(checkedAt&&clock()-checkedAt<DAY){progress.processed++;continue;}
+          if(!fullSince&&message.flags?.has('\\Seen')||
+            checkedAt>0&&(!fullSince||checkedAt>=fullSince)||
+            checkedAt<0&&clock() < -checkedAt){progress.processed++;continue;}
           if(isProtected(message)||message.size>512*1024){remember.run(account,message.emailId,clock(),null);progress.processed++;continue;}
           pending.push({message,checkedAt});
         }
@@ -185,12 +200,19 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
         }
         const category=coupon?'coupon':deliveryNotice(message)?'delivery':null;
         if(category){await finish(item,category);continue;}
-        const actionable=['advertising','newsletter','social'].some(key=>{
-          const rule=policy.categories[key],received=+new Date(message.internalDate);
-          return rule.action==='trash'&&message.internalDate&&Number.isFinite(received)&&clock()-received>=rule.days*DAY&&!(rule.keepTracking&&trackingNumber(full));
-        });
+        const received=+new Date(message.internalDate);
+        const rulesForMessage=['advertising','newsletter','social'].map(key=>policy.categories[key])
+          .filter(rule=>!(rule.keepTracking&&trackingNumber(full)));
+        const actionable=message.internalDate&&Number.isFinite(received)&&
+          rulesForMessage.some(rule=>rule.action==='keep'||clock()-received>=rule.days*DAY);
         // Mailing-list headers and Gmail categories are hints, never prerequisites.
-        if(!actionable){await finish(item,null);continue;}
+        if(!actionable){
+          const next=rulesForMessage.map(rule=>received+rule.days*DAY).filter(at=>at>clock());
+          if(next.length&&message.internalDate){
+            retry(message,Math.min(...next));progress.processed++;progress.remaining--;checkpoint();
+          }else await finish(item,null);
+          continue;
+        }
         if(candidates.reduce((sum,item)=>sum+Math.min(item.text.length,6020),0)+Math.min(text.length,6020)>8000)await flush();
         candidates.push(item);classifications++;
         if(candidates.length>=4)await flush();

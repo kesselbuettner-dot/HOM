@@ -47,7 +47,8 @@ function createCorrespondence({db,atomic,config=process.env,smtp,imap,parse,comp
     'CREATE TABLE IF NOT EXISTS post_gmail_drafts ('+
     'task_id INTEGER PRIMARY KEY REFERENCES post_correspondence(task_id) ON DELETE CASCADE,'+
     ' message_id TEXT NOT NULL, subject TEXT NOT NULL, email TEXT NOT NULL, body TEXT NOT NULL, attachment INTEGER NOT NULL, saved_at TEXT NOT NULL);'+
-    'CREATE INDEX IF NOT EXISTS post_correspondence_thread_lookup ON post_correspondence_threads(thread);'
+    'CREATE INDEX IF NOT EXISTS post_correspondence_thread_lookup ON post_correspondence_threads(thread);'+
+    'CREATE TABLE IF NOT EXISTS post_gmail_completion (message_id INTEGER PRIMARY KEY REFERENCES post_correspondence_messages(id) ON DELETE CASCADE);'
   );
   const forTask=db.prepare('SELECT * FROM post_correspondence WHERE task_id=? AND account=?');
   const stored=db.prepare('SELECT * FROM post_correspondence_messages WHERE task_id=? AND id=?');
@@ -102,6 +103,39 @@ function createCorrespondence({db,atomic,config=process.env,smtp,imap,parse,comp
 
   function markRead(id) {
     if (forTask.get(id,account)) db.prepare('UPDATE post_correspondence_messages SET unread=0 WHERE task_id=?').run(id);
+  }
+
+  function queueCompletion(taskId) {
+    db.prepare(`INSERT OR IGNORE INTO post_gmail_completion(message_id)
+      SELECT m.id FROM post_correspondence_messages m JOIN post_correspondence c USING(task_id)
+      WHERE m.task_id=? AND c.account=? AND m.direction='in' AND m.gmail_id IS NOT NULL`).run(taskId,account);
+  }
+
+  async function completeMail(client,all) {
+    const jobs=db.prepare(`SELECT m.id,m.task_id,m.gmail_id FROM post_gmail_completion j
+      JOIN post_correspondence_messages m ON m.id=j.message_id JOIN post_correspondence c USING(task_id)
+      JOIN post_tasks t ON t.id=m.task_id WHERE c.account=? AND t.status='done' ORDER BY m.id LIMIT 30`).all(account);
+    if(!jobs.length)return;
+    const lock=await client.getMailboxLock(all);
+    try {
+      for(const job of jobs){
+        const ids=await client.search({emailId:job.gmail_id},uid);
+        if(ids?.length!==1)continue;
+        const message=await client.fetchOne(ids[0],{flags:true,labels:true},uid);
+        if(message?.emailId!==job.gmail_id||!(message.labels instanceof Set)||
+          db.prepare('SELECT status FROM post_tasks WHERE id=?').get(job.task_id)?.status!=='done')continue;
+        if(!message.flags?.has('\\Seen')&&!await client.messageFlagsAdd(message.uid,['\\Seen'],uid))continue;
+        if(message.labels.has('\\Inbox')&&!await client.messageFlagsRemove(message.uid,['\\Inbox'],{...uid,useLabels:true}))continue;
+        const verified=await client.fetchOne(message.uid,{flags:true,labels:true},uid);
+        if(verified?.emailId===job.gmail_id&&verified.flags?.has('\\Seen')&&
+          verified.labels instanceof Set&&!verified.labels.has('\\Inbox')){
+          atomic(()=>{
+            db.prepare('UPDATE post_correspondence_messages SET unread=0 WHERE id=?').run(job.id);
+            db.prepare('DELETE FROM post_gmail_completion WHERE message_id=?').run(job.id);
+          });
+        }
+      }
+    } finally {lock.release();}
   }
 
   function markSent(taskId,id) {
@@ -389,6 +423,7 @@ function createCorrespondence({db,atomic,config=process.env,smtp,imap,parse,comp
             db.prepare('UPDATE post_correspondence SET checked=? WHERE task_id=?').run(now(),thread.task_id);
           }
         } finally { lock.release(); }
+        await completeMail(client,all);
         lastError=null;
         return true;
       } catch {
@@ -443,7 +478,7 @@ function createCorrespondence({db,atomic,config=process.env,smtp,imap,parse,comp
     sync();
   }
   function stop(){clearInterval(timer);timer=null;}
-  return {ready,isProtected,history,hasDraft,markRead,saveDraft,send,sync,link,start,stop,status:()=>lastError};
+  return {ready,isProtected,history,hasDraft,markRead,queueCompletion,saveDraft,send,sync,link,start,stop,status:()=>lastError};
 }
 
 module.exports={createCorrespondence,parseDraft};

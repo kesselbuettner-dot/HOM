@@ -73,7 +73,6 @@ function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,p
   const mode=config.HOM_MAIL_MODE==='quarantine'?'quarantine':'preview';
   let automatic=automaticOverride??initiallyEnabled;
   let activated=initiallyEnabled||automaticOverride!==undefined;
-  const defaultIncludeRead=config.HOM_MAIL_INCLUDE_READ==='1';
   const defaultIncludeNewsletters=config.HOM_MAIL_INCLUDE_NEWSLETTERS==='1';
   let inboxCleanup=inboxCleanupOverride;
   const includeCoupons=config.HOM_MAIL_COUPONS==='1';
@@ -86,7 +85,7 @@ function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,p
   const mailRules=createMailRules({db,account,clock,protectedCorrespondence,
     parse:source=>(parse||require('mailparser').simpleParser)(source,{skipTextLinks:true,skipImageLinks:true})});
   const ready=garlic.ready&&Boolean(user&&secretFile);
-  let running=null,timer=null,backlogTimer=null,lastError=null,lastRun=null;
+  let running=null,timer=null,backlogTimer=null,lastError=null,lastRun=null,fullSince=0;
   let inboxValidity=null;
   let seenPromotions=null,fastMoved=0;
   const checkedUids=new Set();
@@ -215,7 +214,6 @@ function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,p
   }
 
   async function scanInbox(client,tidyInbox){
-    const includeRead=defaultIncludeRead||tidyInbox;
     const includeNewsletters=defaultIncludeNewsletters||tidyInbox;
     const limit=includeNewsletters||includeCoupons?MAX_NEWSLETTER_SOURCE:MAX_SOURCE;
     const lock=await client.getMailboxLock('INBOX',{readOnly:mode==='preview'});
@@ -238,18 +236,17 @@ function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,p
       for (let index=0;index<slots.length;index+=60) {
         const messages=await client.fetchAll(slots.slice(index,index+60),meta,uid);
         for (const message of messages.sort((a,b)=>b.uid-a.uid)) {
-          if (!message.emailId) continue;
+          if (!message.emailId||isRead(message)) continue;
           if (protectedCorrespondence(message)) {checkedUids.add(message.uid);continue;}
           if (archiveCleanup&&message.labels?.has(ARCHIVED_MAIL_LABEL)) {checkedUids.add(message.uid);continue;}
           if ((deliveryCleanupEnabled||tidyInbox)&&deliveryNotice(message)) {checkedUids.add(message.uid);continue;}
           const previous=lookup.get(account,message.emailId);
           const mark=(state,readAtMove)=>{set(message.emailId,state,readAtMove,includeNewsletters);checkedUids.add(message.uid);};
-          const alreadyRead=includeRead&&isRead(message);
-          const retryRead=alreadyRead&&previous?.state==='protected'&&previous.read_at_move===null&&!touched(message,true);
+          const alreadyRead=false;
           const retryNewsletter=includeNewsletters&&previous?.state==='kept'&&!previous.newsletter_checked;
           const fastCandidate=(tidyInbox||!isRead(message))&&promotionalCampaign.test(message.envelope?.subject||'');
           const retryCampaign=fastCandidate&&previous?.state==='kept'&&!previous.campaign_checked;
-          const retryMove=mode==='quarantine'&&previous&&(['candidate','pending'].includes(previous.state)||retryRead);
+          const retryMove=mode==='quarantine'&&previous&&['candidate','pending'].includes(previous.state);
           const checkCoupon=includeCoupons&&mode==='quarantine'&&(!previous||['kept','protected','candidate','pending'].includes(previous.state))&&
             !couponLookup.get(account,message.emailId);
           if (previous&&!retryMove&&!retryNewsletter&&!checkCoupon&&!retryCampaign) {checkedUids.add(message.uid);continue;}
@@ -301,9 +298,7 @@ function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,p
             if (!latest||latest.emailId!==message.emailId||protectedCorrespondence(latest)||touched(latest,alreadyRead)||
                 archiveCleanup&&latest.labels?.has(ARCHIVED_MAIL_LABEL)) {mark('protected',0);}
             else {
-              if (tidyInbox&&isRead(latest)&&!await client.messageFlagsRemove(latest.uid,['\\Seen'],uid))
-                throw new Error('Werbung konnte nicht als ungelesen markiert werden.');
-              const readAtMove=Number(!tidyInbox&&isRead(latest));
+              const readAtMove=Number(isRead(latest));
               set(message.emailId,'pending',readAtMove,includeNewsletters);
               if (!await client.messageMove(message.uid,QUARANTINE,uid)) throw new Error('Werbeablage nicht erreichbar.');
               mark('held',readAtMove);
@@ -315,6 +310,14 @@ function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,p
       }
       if (classificationFailure) throw Object.assign(new Error('Qwen'),{classificationCode:classificationFailure});
     } finally {lock.release();}
+  }
+
+  function startFullReview(){
+    if(!ready||!activated||mode!=='quarantine'||!mailRules.status().rules.enabled)
+      throw Object.assign(new Error('Für die Vollprüfung müssen die Gmail-Mailregeln aktiv sein.'),{status:409});
+    if(running||fullSince)throw Object.assign(new Error('Eine Gmail-Prüfung läuft bereits.'),{status:409});
+    fullSince=clock();
+    return sync();
   }
 
   function sync(){
@@ -332,7 +335,8 @@ function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,p
         if (!client.capabilities.has('X-GM-EXT-1')) throw new Error('Gmail-IMAP-Erweiterungen fehlen.');
         stage='Der Gmail-Posteingang konnte nicht vollständig geprüft werden.';
         if(mode==='quarantine'&&mailRules.status().rules.enabled){
-          await mailRules.sync(client,await client.list(),garlic);
+          await mailRules.sync(client,await client.list(),garlic,{fullSince});
+          if(!mailRules.status().progress?.remaining)fullSince=0;
           lastError=null;
           return;
         }
@@ -357,6 +361,7 @@ function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,p
         await scanInbox(client,tidyInbox);
         lastError=null;
       } catch (error) {
+        fullSince=0;
         lastError=error?.classificationCode
           ?classificationErrors.get(error.classificationCode)||'Qwen konnte eine Gmail-Nachricht nicht klassifizieren.'
           :mailRules.status().lastError||stage;
@@ -365,9 +370,9 @@ function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,p
         lastRun=new Date(clock()).toISOString();
         running=null;
         const ruleState=mailRules.status();
-        if(timer&&automatic&&!lastError&&ruleState.rules.enabled&&ruleState.progress?.remaining>0){
+        if((fullSince||timer&&automatic)&&!lastError&&ruleState.rules.enabled&&ruleState.progress?.remaining>0){
           clearTimeout(backlogTimer);
-          backlogTimer=setTimeout(()=>{backlogTimer=null;if(automatic)sync();},5000);
+          backlogTimer=setTimeout(()=>{backlogTimer=null;if(fullSince||automatic)sync();},5000);
           backlogTimer.unref();
         }
       }
@@ -420,7 +425,7 @@ function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,p
     mailRules.save(input);
     return status();
   }
-  return {sync,status,start,stop,setAutomatic,setInboxCleanup,saveRules};
+  return {sync,startFullReview,status,start,stop,setAutomatic,setInboxCleanup,saveRules};
 }
 
 module.exports={createMailTriage,campaignAdvertising};

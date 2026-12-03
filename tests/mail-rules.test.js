@@ -33,6 +33,7 @@ test('Inhaltsprüfung, Aufbewahrung, Schutzangaben und bestätigte KI-Schlagwör
       const message=messages.find(m=>m.uid===id);
       return {...message,...(query.source?{source:Buffer.from(String(id))}:{})};
     },
+    async messageFlagsAdd(id,flags){for(const flag of flags)messages.find(m=>m.uid===id).flags.add(flag);return true;},
     async messageMove(id,folder){assert.equal(selected,'INBOX');moved.push([id,folder]);return true;}
   };
   const boxes=[{specialUse:'\\Trash',path:'Trash'}];
@@ -51,12 +52,12 @@ test('Inhaltsprüfung, Aufbewahrung, Schutzangaben und bestätigte KI-Schlagwör
   policy.enabled=true;policy.categories.advertising.action='trash';policy.categories.advertising.days=7;
   policy.categories.coupon.action='trash';policy.categories.coupon.days=0;
   service.save(policy);
-  await service.sync(client,boxes,garlic);
+  await service.sync(client,boxes,garlic,{fullSince:now});
   assert.deepEqual(moved.sort((a,b)=>a[0]-b[0]),[[1,'Trash'],[3,'Trash'],[5,'Trash']]);
   assert.equal(messages[2].flags.has('\\Seen'),true);
   assert.equal(service.status().suggestions.length,1);
   assert.equal(service.status().suggestions[0].keyword,'sommeraktion');
-  assert.equal(service.status().suggestions[0].occurrences,3);
+  assert.equal(service.status().suggestions[0].occurrences,4);
   assert.equal(policy.categories.advertising.keywords.length,0);
   fail=true;service.save(policy);moved.length=0;
   await assert.rejects(service.sync(client,boxes,garlic),{code:'garlic_timeout'});
@@ -139,10 +140,11 @@ test('Soziale Netzwerkhinweise sind separat wählbar und werden auch ohne Newsle
     const now=Date.parse('2026-11-28T12:00:00Z');
     const text='Marie hat einen Beitrag geteilt: Ich habe einen neuen Job und arbeite jetzt als Junior Projektmanagerin.';
     const message={uid:7,emailId:'social-7',size:200,internalDate:new Date(now-30*86400000),flags:new Set(),labels:new Set(),envelope:{subject:'Neuer Beitrag'}};
-    let moves=0;
+    let moves=0, classified=0;
     const client={capabilities:new Set(['MOVE']),async getMailboxLock(){return {release(){}};},
-      async search(query){return query.all||query.gmraw==='category:social'?[7]:[];},
-      async fetchAll(){return [message];},async fetchOne(id,query){return {...message,...(query.source?{source:Buffer.from(text)}:{})};},
+      async search(query){return query.all||query.seen===false||query.gmraw==='category:social'?[7]:[];},
+      async fetchAll(){return [message];},async fetchOne(id,query){return {...message,uid:id,...(query.source?{source:Buffer.from(text)}:{})};},
+      async messageFlagsAdd(id,flags){assert.equal(id,7);flags.forEach(flag=>message.flags.add(flag));return true;},
       async messageMove(id,folder){assert.equal(id,7);assert.equal(folder,'Trash');moves++;return true;}};
     const service=createMailRules({db,account:'social-fixture',clock:()=>now,protectedCorrespondence:()=>false,
       parse:async()=>({subject:'Neuer Beitrag',text,headers:new Map(),attachments:[]})});
@@ -150,11 +152,14 @@ test('Soziale Netzwerkhinweise sind separat wählbar und werden auch ohne Newsle
     const old=JSON.parse(JSON.stringify(policy));delete old.categories.social;
     assert.equal(validateRules(old).categories.social.action,'keep');
     service.save(policy);
-    const garlic={async classifyMail(){return {kind:'social',evidence:'Ich habe einen neuen Job und arbeite jetzt als Junior Projektmanagerin.'};}};
+    const garlic={async classifyMail(){classified++;return {kind:'social',evidence:'Ich habe einen neuen Job und arbeite jetzt als Junior Projektmanagerin.'};}};
     const boxes=[{specialUse:'\\Trash',path:'Trash'}];
     await service.sync(client,boxes,garlic);assert.equal(moves,0);
+    assert.equal(message.flags.has('\\Seen'),true);
+    const before=classified;
+    await service.sync(client,boxes,garlic);assert.equal(classified,before);
     policy.categories.social.action='trash';policy.categories.social.days=14;service.save(policy);
-    await service.sync(client,boxes,garlic);assert.equal(moves,1);assert.equal(service.status().totals.moved,1);
+    await service.sync(client,boxes,garlic,{fullSince:now});assert.equal(moves,1);assert.equal(service.status().totals.moved,1);
     message.flags.add('\\Flagged');service.save(policy);
     await service.sync(client,boxes,garlic);assert.equal(moves,1);
   }finally{db.close();}
@@ -167,8 +172,9 @@ test('Ein Gmail-MOVE ohne nachgewiesene Ankunft zählt nicht als Verschiebung',a
     const message={uid:7,emailId:'stable-id',size:100,internalDate:new Date(now-30*86400000),flags:new Set(),labels:new Set(),envelope:{subject:'Netzwerkhinweis'}};
     let folder='',confirmed=false;
     const client={capabilities:new Set(['MOVE']),async getMailboxLock(){folder='INBOX';return {release(){}};},
-      async mailboxOpen(path){folder=path;},async search(query){if(query.emailId){assert.equal(folder,'Trash');return confirmed?[91]:[];}return query.all?[7]:[];},
-      async fetchAll(){return [message];},async fetchOne(id,query){return {...message,...(query.source?{source:Buffer.from(text)}:{})};},
+      async mailboxOpen(path){folder=path;},async search(query){if(query.emailId){assert.equal(folder,'Trash');return confirmed?[91]:[];}return query.all||query.seen===false?[7]:[];},
+      async fetchAll(){return [message];},async fetchOne(id,query){return {...message,uid:id,...(query.source?{source:Buffer.from(text)}:{})};},
+      async messageFlagsAdd(id,flags){assert.equal(folder,'Trash');assert.equal(id,91);flags.forEach(flag=>message.flags.add(flag));return true;},
       async messageMove(){return {path:'INBOX',destination:'Trash'};}};
     const service=createMailRules({db,account:'verified',clock:()=>now,protectedCorrespondence:()=>false,
       parse:async()=>({subject:'Netzwerkhinweis',text,headers:new Map(),attachments:[]})});
@@ -177,7 +183,7 @@ test('Ein Gmail-MOVE ohne nachgewiesene Ankunft zählt nicht als Verschiebung',a
     await assert.rejects(service.sync(client,boxes,garlic),/nicht im Papierkorb bestätigt/);
     assert.equal(service.status().totals.moved,0);assert.equal(folder,'INBOX');
     confirmed=true;service.save(policy);await service.sync(client,boxes,garlic);
-    assert.equal(service.status().totals.moved,1);assert.equal(folder,'INBOX');
+    assert.equal(service.status().totals.moved,1);assert.equal(folder,'INBOX');assert.equal(message.flags.has('\\Seen'),true);
   }finally{db.close();}
 });
 
@@ -195,7 +201,7 @@ test('KI kann einen Originalauszug per Index auswählen, aber keine fremden Bele
     const now=Date.now(),subject='Ein Kontakt hat einen neuen Beitrag geteilt',text='Eine automatische Netzwerkbenachrichtigung mit weiteren allgemeinen Informationen.';
     const m={uid:1,emailId:'index-evidence',size:100,internalDate:new Date(now-30*86400000),flags:new Set(),labels:new Set(),envelope:{subject}};
     let moved=0;
-    const c={capabilities:new Set(['MOVE']),async getMailboxLock(){return {release(){}};},async search(q){return q.all?[1]:[];},async fetchAll(){return [m];},async fetchOne(id,q){return {...m,...(q.source?{source:Buffer.from(text)}:{})};},async messageMove(){moved++;return true;}};
+    const c={capabilities:new Set(['MOVE']),async getMailboxLock(){return {release(){}};},async search(q){return q.all||q.seen===false?[1]:[];},async fetchAll(){return [m];},async fetchOne(id,q){return {...m,...(q.source?{source:Buffer.from(text)}:{})};},async messageMove(){moved++;return true;}};
     const s=createMailRules({db,account:'indexed',clock:()=>now,protectedCorrespondence:()=>false,parse:async()=>({subject,text,headers:new Map(),attachments:[]})}),p=defaults();p.enabled=true;p.categories.social.action='trash';s.save(p);
     await s.sync(c,[{specialUse:'\\Trash',path:'Trash'}],{async classifyMail(input){assert.equal(input.mailingList,false);assert.equal(input.evidenceOptions[0],subject);return {kind:'social',evidence_index:0};}});
     assert.equal(moved,1);

@@ -1006,7 +1006,9 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
               managed(id)&&!db.prepare("SELECT 1 FROM post_tasks WHERE scope=? AND document_id=? AND kind='pay'").get(s,id))
             throw error('Zahlungsangaben müssen vor der Bestätigung geprüft werden.',409);
           db.prepare('UPDATE post_documents SET paid_at=?,updated=? WHERE scope=? AND id=?').run(isoNow(),isoNow(),s,id);
+          const completedPayments=db.prepare("SELECT id FROM post_tasks WHERE scope=? AND document_id=? AND kind='pay' AND status<>'done'").all(s,id);
           db.prepare("UPDATE post_tasks SET status='done' WHERE scope=? AND document_id=? AND kind='pay'").run(s,id);
+          for(const task of completedPayments) correspondence?.queueCompletion?.(task.id);
           event(s,id,actor,'payment_confirmed','Zahlungsaufgabe abgeschlossen. Weitere Aufgaben bleiben ihrem jeweiligen Status zugeordnet.');
           break;
         case 'discard_proposal': {
@@ -1059,6 +1061,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
             else if (draft&&draft.email===undefined) draft.email=oldDraft?.email;
             db.prepare('UPDATE post_tasks SET title=?,description=?,priority=?,due=?,status=?,details=?,custom=1 WHERE id=?')
               .run(fields.title,fields.description,body.priority,fields.due,body.status,JSON.stringify(details),taskId);
+            if (body.status==='done'&&previous.status!=='done') correspondence?.queueCompletion?.(taskId);
             event(s,id,actor,'task_edited',taskId+': '+previous.status+' → '+body.status);
           } else {
             if (body.proposal&&!analysis.proposals?.some(proposal=>proposal.kind===type)) return;

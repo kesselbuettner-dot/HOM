@@ -19,13 +19,16 @@ test('HOM-Korrespondenz verbindet Versand, Paperless-Beleg und Gmail-Antwort ohn
   let accepted=true;
   const client={
     async list(){return [{path:'All',specialUse:'\\All'},{path:'Sent',specialUse:'\\Sent'}];},
-    async getMailboxLock(path,opts){assert.ok(['All','Sent'].includes(path));assert.equal(opts.readOnly,true);return {release(){}};},
+    async getMailboxLock(path,opts){assert.ok(['All','Sent'].includes(path));if(opts)assert.equal(opts.readOnly,true);return {release(){}};},
     async search(query){
+      if (query.emailId) return seen.filter(row=>row.emailId===query.emailId).map(row=>row.uid);
       if (query.header) return seen.filter(row=>row.envelope.messageId===query.header['message-id']).map(row=>row.uid);
       return seen.filter(row=>query.threadId?row.threadId===query.threadId:row.envelope.subject.includes(query.subject)).map(row=>row.uid);
     },
     async fetchOne(uid){return seen.find(row=>row.uid===uid);},
     async fetchAll(ids){return seen.filter(row=>ids.includes(row.uid));},
+    async messageFlagsAdd(id,flags){flags.forEach(flag=>seen.find(row=>row.uid===id).flags.add(flag));return true;},
+    async messageFlagsRemove(id,flags,opts){assert.equal(opts.useLabels,true);flags.forEach(flag=>seen.find(row=>row.uid===id).labels.delete(flag));return true;},
     close(){}
   };
   const service=createCorrespondence({db,atomic,config:{HOM_MAIL_USER:account,HOM_MAIL_PASSWORD_FILE:'mock'},
@@ -59,6 +62,18 @@ test('HOM-Korrespondenz verbindet Versand, Paperless-Beleg und Gmail-Antwort ohn
   assert.equal(reply.unread,1);
   assert.equal(service.history(1).length,2);
   assert.equal(tasks(1).status,'open');
+  const inboxReply=seen.find(row=>row.uid===31);
+  inboxReply.flags=new Set();inboxReply.labels=new Set(['\\Inbox','\\Important']);
+  service.queueCompletion(1);
+  assert.equal(await service.sync(1),true);
+  assert.equal(inboxReply.flags.has('\\Seen'),false);
+  assert.equal(inboxReply.labels.has('\\Inbox'),true);
+  db.prepare("UPDATE post_tasks SET status='done' WHERE id=1").run();
+  assert.equal(await service.sync(1),true);
+  assert.equal(inboxReply.flags.has('\\Seen'),true);
+  assert.equal(inboxReply.labels.has('\\Inbox'),false);
+  assert.equal(inboxReply.labels.has('\\Important'),true);
+  db.prepare("UPDATE post_tasks SET status='open' WHERE id=1").run();
   service.markRead(1);
   assert.equal(service.history(1).find(row=>row.id===reply.id).unread,0);
   await service.send(tasks(1),{...sendRequest,text:'Dienstag passt.',reply_id:reply.id,attachment:false});

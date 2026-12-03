@@ -322,9 +322,10 @@ function settingsPage(){
   '<p id="mailTriageStatus" role="status" style="white-space:pre-line"></p><div id="mailRulesEditor"></div>'+
   '<p class="muted">Die KI ordnet Mails nach ihrem Inhalt ein. Mit den Mailregeln bestimmst du, welche Mails bleiben und wann andere in den Papierkorb kommen.</p>'+
   '<button type="button" class="btn secondary" data-mail-triage="status">Status abrufen</button> '+
-  '<button type="button" class="btn secondary" data-mail-triage="run">Jetzt prüfen</button>'+
+  '<button type="button" class="btn secondary" data-mail-triage="run">Ungelesene prüfen</button> '+
+  '<button type="button" class="btn secondary" data-mail-triage="full">Vollprüfung aller Mails</button>'+
   '<div id="mailLegacyCleanup" class="review-automation-row"><div><strong>Posteingang aufräumen</strong>'+
-  '<div class="muted tiny">Werbung und Newsletter ungelesen in die Werbeablage verschieben. Eindeutige Paketmeldungen bekannter Versender unter HOM-Paketstatus ablegen.</div></div>'+
+  '<div class="muted tiny">Ungelesene Werbung und Newsletter in die Werbeablage verschieben. Eindeutige Paketmeldungen bekannter Versender unter HOM-Paketstatus ablegen.</div></div>'+
   '<button type="button" id="mailInboxCleanup" class="btn secondary" data-mail-triage="inbox" aria-pressed="false" disabled>Status wird geladen</button></div>'+
   '<ul id="mailTriageCandidates"></ul></section>';
 }
@@ -751,6 +752,10 @@ function register(){
      target.disabled=true;
      try {
        if (target.dataset.mailTriage==='run') await api('/api/mail-triage',{method:'POST'});
+       if (target.dataset.mailTriage==='full') {
+         if(!window.confirm('Auch bereits gelesene Mails im Posteingang erneut prüfen?'))return;
+         await api('/api/mail-triage?full=1',{method:'POST'});
+       }
        if(target.dataset.mailTriage==='rules'){
          await api('/api/mail-triage',{method:'PATCH',body:JSON.stringify({mailRules:selectedMailRules()})});
          notify('Mailregeln gespeichert.');

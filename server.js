@@ -312,7 +312,8 @@ async function handle(req,res){
        }
        if (req.method==='POST') {
          if (!mailTriage.status().ready||mailTriage.status().mode==='off') fail('Die Gmail-Mailprüfung ist noch nicht eingerichtet.',503);
-         mailTriage.sync();
+         if(u.searchParams.get('full')==='1')mailTriage.startFullReview();
+         else mailTriage.sync();
          return send(res,202,{ok:true});
        }
        fail('Methode nicht erlaubt.',405);

@@ -59,15 +59,15 @@ test('Gmail-Vorschau, Schutz für Rechnungen und Papierkorb nach 14 unbeachteten
   const config={HOM_MAIL_MODE:'preview',HOM_MAIL_USER:'test@example.invalid',HOM_MAIL_PASSWORD_FILE:secret};
   const preview=createMailTriage({...options,config});
   await preview.sync();
-  assert.equal(preview.status().counts.candidate,3);
+  assert.equal(preview.status().counts.candidate,2);
   assert.equal(preview.status().counts.kept,3);
-  assert.equal(classified,4);
+  assert.equal(classified,3);
   assert.deepEqual(moves,[]);
   assert.ok(preview.status().candidates.includes('Ein Angebot'));
   const active=createMailTriage({...options,config:{...config,HOM_MAIL_MODE:'quarantine'}});
   await active.sync();
   assert.deepEqual(moves,[[3,folder],[1,folder]]);
-  assert.equal(active.status().counts.protected,1);
+  assert.equal(active.status().counts.protected,undefined);
   messages[2].flags.add('\\Flagged');
   date+=13*86400000;
   await active.sync();
@@ -86,23 +86,23 @@ test('Gmail-Vorschau, Schutz für Rechnungen und Papierkorb nach 14 unbeachteten
   );
   const includeRead=createMailTriage({...options,config:{...config,HOM_MAIL_MODE:'quarantine',HOM_MAIL_INCLUDE_READ:'1'}});
   await includeRead.sync();
-  assert.deepEqual(moves.slice(3),[[9,folder],[7,folder],[5,folder]]);
+  assert.deepEqual(moves.slice(3),[[9,folder]]);
   messages.find(item=>item.uid===7).flags.add('\\Flagged');
   messages.find(item=>item.uid===9).flags.add('\\Seen');
   date+=14*86400000-1;
   await includeRead.sync();
-  assert.equal(moves.length,6);
+  assert.equal(moves.length,4);
   date++;
   await includeRead.sync();
-  assert.deepEqual(moves.slice(6),[[5,'Gmail-Papierkorb']]);
+  assert.equal(moves.length,4);
   assert.equal(messages.find(item=>item.uid===8).folder,'INBOX');
 
   messages.push(message(10,'Magazin-Newsletter',digest,['\\Seen']),message(11,'Hinweis zu Ihrer Rechnung',digest,['\\Seen']));
   await includeRead.sync();
-  assert.equal(moves.length,7);
+  assert.equal(moves.length,4);
   const includeNewsletters=createMailTriage({...options,config:{...config,HOM_MAIL_MODE:'quarantine',HOM_MAIL_INCLUDE_READ:'1',HOM_MAIL_INCLUDE_NEWSLETTERS:'1'}});
   await includeNewsletters.sync();
-  assert.deepEqual(moves.slice(7),[[10,folder]]);
+  assert.equal(moves.length,4);
   assert.equal(messages.find(item=>item.uid===11).folder,'INBOX');
 
   const datedOffer='25 % Rabatt mit dem Rabattcode: WINTER25. Gültig bis 30.12.2026.';
@@ -127,7 +127,7 @@ test('Gmail-Vorschau, Schutz für Rechnungen und Papierkorb nach 14 unbeachteten
   assert.equal(find(12).folder,'INBOX');
   date+=1000;
   await coupons.sync();
-  assert.deepEqual(moves.slice(8),[[12,'Gmail-Papierkorb']]);
+  assert.equal(find(12).folder,'Gmail-Papierkorb');
   assert.equal(find(13).folder,'INBOX');
   assert.equal(find(14).folder,'INBOX');
   assert.equal(find(16).folder,folder);
@@ -220,7 +220,7 @@ test('Gmail-Automatik startet in Vorschau und der gespeicherte Schalter kann sie
   assert.equal(logins,1);
 });
 
-test('Posteingang aufräumen verschiebt gelesene Newsletter als ungelesen in die Werbeablage',async t=>{
+test('Posteingang aufräumen überspringt gelesene Newsletter',async t=>{
   const db=new DatabaseSync(':memory:');
   const dir=mkdtempSync(join(tmpdir(),'hom-mail-inbox-'));
   const password=join(dir,'password');
@@ -254,7 +254,7 @@ test('Posteingang aufräumen verschiebt gelesene Newsletter als ungelesen in die
   triage.setInboxCleanup(true,value=>{saved=value;});
   await triage.sync();
   assert.equal(triage.status().lastError,null);
-  assert.deepEqual(moves,['HOM-Werbung-Pruefen']);
-  assert.equal(triage.status().counts.held,1);
+  assert.deepEqual(moves,[]);
+  assert.equal(triage.status().counts.held,undefined);
   assert.equal(createMailTriage({...options,inboxCleanupOverride:saved}).status().inboxCleanup,true);
 });
