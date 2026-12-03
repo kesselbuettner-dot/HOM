@@ -15,6 +15,7 @@ const {createWorkflow}=require('./src/post');
 const garlic=require('./src/garlic').createGarlic();
 const {createMailTriage}=require('./src/mail-triage');
 const {createCorrespondence}=require('./src/post-correspondence');
+const {updateClient,digest:updateDigest}=require('./src/web-update');
 const HOST=process.env.HOST||'127.0.0.1', PORT=Number(process.env.PORT||4317);
 const allowedOrigins=new Set([`http://127.0.0.1:${PORT}`,`http://localhost:${PORT}`,...(process.env.HOM_ALLOWED_ORIGINS||'').split(',').map(x=>x.trim()).filter(Boolean)]);
 const ROOT=path.join(__dirname,'public');
@@ -271,6 +272,21 @@ async function handle(req,res){
    }
    if(p.startsWith('/api/')){
      const user=auth.currentUser(db,req);
+     if (p==='/api/web-update') {
+       if (!auth.enabled||user?.role!=='admin') fail('Nur Administratoren dürfen HOM aktualisieren.',403);
+       const configured=process.env.HOM_WEB_UPDATE==='1';
+       if (req.method==='GET') return send(res,200,configured?await updateClient('GET'):{configured:false});
+       if (req.method==='POST') {
+         if (!configured) fail('Der Update-Dienst ist nicht eingerichtet.',503);
+         if (!allowedOrigins.has(req.headers.origin)||req.headers['content-type']?.split(';')[0]!=='application/json')
+           fail('Ungültiger Ursprung der Update-Anfrage.',403);
+         const input=await parseBody(req,512);
+         if (!input||Object.keys(input).length!==1||typeof input.target!=='string'||!updateDigest.test(input.target))
+           fail('Ungültige Update-Kennung.',400);
+         return send(res,202,await updateClient('POST',input.target));
+       }
+       fail('Methode nicht erlaubt.',405);
+     }
      if (p==='/api/review-automation') {
        if (!auth.enabled||user?.role!=='admin') fail('Nur Administratoren dürfen die Prüfautomatik ändern.',403);
        if (req.method==='GET') return send(res,200,reviewAutomation());

@@ -1,0 +1,29 @@
+# Mit der bestehenden UGREEN-Compose-Datei im selben Projekt verwenden.
+services:
+  app:
+    image: ${HOM_APP_IMAGE:-ghcr.io/kesselbuettner-dot/hom:latest}
+    pull_policy: ${HOM_APP_PULL_POLICY:-always}
+    environment:
+      HOM_WEB_UPDATE: "1"
+    volumes:
+      - hom_update_socket:/run/hom-update:ro
+  updater:
+    image: ghcr.io/kesselbuettner-dot/hom:updater
+    restart: unless-stopped
+    environment:
+      HOM_UPDATE_PROJECT: ${HOM_UPDATE_PROJECT:-hom}
+      HOM_UPDATE_PROJECT_DIR: ${HOM_UPDATE_PROJECT_DIR:?Absoluten Pfad zum Compose-Ordner setzen}
+      HOM_UPDATE_COMPOSE_FILES: ${HOM_UPDATE_COMPOSE_FILES:-compose.yaml,compose-ugreen-web-update.yaml}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - hom_update_socket:/run/hom-update
+      - hom_update_state:/var/lib/hom-update
+      - ${HOM_UPDATE_PROJECT_DIR}:${HOM_UPDATE_PROJECT_DIR}:ro
+    networks:
+      - hom_internal
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  hom_update_socket:
+  hom_update_state:

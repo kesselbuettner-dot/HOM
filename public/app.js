@@ -221,10 +221,89 @@ async function loadReviewAutomation(){
   try {updateReviewAutomation(target,await api('/api/review-automation'));}
   catch {if (target.isConnected) target.textContent='Prüfstatus konnte nicht geladen werden.';}
 }
+let webUpdateTimer,webUpdatePending=false,webUpdateRequest=0;
+
+function webUpdatePanel(){
+  return '<section class="card setting-card" id="webUpdate" hidden><h2>HOM aktualisieren</h2>'+
+    '<p role="status" id="webUpdateStatus"></p>'+
+    '<progress id="webUpdateProgress" max="100" aria-label="Update-Fortschritt" hidden></progress>'+
+    '<button type="button" class="btn primary" data-web-update="offer" hidden>Update verfügbar</button>'+
+    '<dialog id="webUpdateDialog"><div class="card"><h2>HOM aktualisieren</h2>'+
+    '<p>HOM ist während des Neustarts kurz nicht erreichbar.</p>'+
+    '<div class="web-update-actions"><button type="button" class="btn primary" data-web-update="install">Update installieren</button>'+
+    '<button type="button" class="btn secondary" data-web-update="cancel">Abbrechen</button></div></div></dialog></section>';
+}
+
+function showWebUpdate(panel,state){
+  const progress=panel.querySelector('progress');
+  const offer=panel.querySelector('[data-web-update="offer"]');
+  const previous=state.operation?.phase;
+  const phase=previous==='done'&&(state.available||Date.now()-Date.parse(state.operation.updated)>120000)?null:previous;
+  const running=['downloading','restarting','restoring'].includes(phase);
+  panel.hidden=!state.configured&&!state.check_error;
+  progress.hidden=!running&&phase!=='done';
+  if (phase==='downloading') progress.removeAttribute('value');
+  if (phase==='restarting'||phase==='restoring') progress.value=70;
+  if (phase==='done') progress.value=100;
+  const messages={downloading:'Wird geladen',restarting:'HOM startet neu',restoring:'Vorherige HOM-Version wird gestartet',
+    done:'Update fertig'};
+  const text=messages[phase]||state.operation?.error||state.check_error||
+    (state.available?'Eine neue HOM-Version ist bereit.':'Auf dem neuesten Stand');
+  panel.querySelector('[role="status"]').textContent=text+(phase==='done'&&state.check_error?' · '+state.check_error:'');
+  if (phase==='error'&&state.operation.backup)
+    panel.querySelector('[role="status"]').append(' Datensicherung: '+state.operation.backup+'.');
+  offer.hidden=!state.available||running;
+  offer.dataset.target=state.target||'';
+  offer.disabled=webUpdatePending;
+  return running;
+}
+
+async function loadWebUpdate(){
+  clearTimeout(webUpdateTimer);
+  const panel=$('webUpdate');
+  if (!panel||!isAdmin()) return;
+  const request=++webUpdateRequest;
+  let delay=60000;
+  try {
+    const state=await api('/api/web-update',{signal:AbortSignal.timeout(22000)});
+    if (!panel.isConnected||request!==webUpdateRequest) return;
+    webUpdatePending=showWebUpdate(panel,state);
+    if (webUpdatePending) delay=2000;
+  } catch {
+    if (!panel.isConnected||request!==webUpdateRequest) return;
+    if (webUpdatePending) {
+      showWebUpdate(panel,{configured:true,operation:{phase:'restarting'}});
+      panel.querySelector('[role="status"]').textContent='HOM startet neu. Warte auf die Verbindung …';
+      delay=2000;
+    } else {
+      showWebUpdate(panel,{configured:true,check_error:'Updateprüfung fehlgeschlagen. HOM versucht es erneut.'});
+      delay=15000;
+    }
+  }
+  if (panel.isConnected) webUpdateTimer=setTimeout(loadWebUpdate,delay);
+}
+
+async function installWebUpdate(target){
+  if (webUpdatePending||!target) return;
+  const panel=$('webUpdate');
+  clearTimeout(webUpdateTimer);
+  ++webUpdateRequest;
+  panel.querySelector('dialog').close();
+  webUpdatePending=true;
+  showWebUpdate(panel,{configured:true,operation:{phase:'downloading'}});
+  try {
+    await api('/api/web-update',{method:'POST',body:JSON.stringify({target}),signal:AbortSignal.timeout(22000)});
+  } catch (err) {
+    // The request may have arrived just before the connection was interrupted.
+    notify(err.message,true);
+  }
+  await loadWebUpdate();
+}
+
 function settingsPage(){
   if(!isAdmin())return page('Kein Zugriff','Diese Funktion steht nur Administratoren zur Verfügung.');
   return page('Hauseinstellungen','Die Hausbezeichnung wird auf der Startseite, bei der Anmeldung und in PDF-Abrechnungen verwendet.')+
-  reviewAutomationPanel()+
+  webUpdatePanel()+reviewAutomationPanel()+
   '<section class="card setting-card"><h2>Hausbezeichnung</h2>'+
   '<form id="houseSettingsForm" class="admin-form">'+
   '<div class="field"><label for="houseTitleField">Titel Eures Hauses</label>'+
@@ -404,12 +483,13 @@ async function submitOwnPassword(form){
 }
 
 function render(){
+  if(view!=='settings'){clearTimeout(webUpdateTimer);++webUpdateRequest;}
   if(view==='post'){renderPost();return;}
   closePost();
   if(view==='myTasks'&&account?.role==='user'){renderMemberTasks();return;}
   if(view==='ki'&&isAdmin()){renderKiQueue();return;}
   root.innerHTML=({dashboard,households,meters,tariffs,invoices,payments,report:reportPage,forecast:forecastPage,backup:backupPage,users:usersPage,settings:settingsPage,profile:profilePage}[view]||dashboard)();
-  if(view==='settings'&&isAdmin()){loadReviewAutomation();loadMailTriage();}
+  if(view==='settings'&&isAdmin()){loadReviewAutomation();loadMailTriage();loadWebUpdate();}
   if(view==='forecast')runForecast().catch(e=>notify(e.message,true));
   if(view==='dashboard'&&isAdmin()){
     const activity=document.createElement('div');
@@ -628,6 +708,15 @@ function register(){
  $('yearPick').addEventListener('change',e=>{year=Number(e.target.value);refresh();});
  document.addEventListener('click',async e=>{
    const target=e.target.closest('button,a');if(!target)return;
+   if(target.dataset.webUpdate){
+     const panel=$('webUpdate'),dialog=panel.querySelector('dialog');
+     if(target.dataset.webUpdate==='offer'){
+       dialog.querySelector('[data-web-update="install"]').dataset.target=target.dataset.target;
+       dialog.showModal();
+     } else if(target.dataset.webUpdate==='cancel') dialog.close();
+     else await installWebUpdate(target.dataset.target);
+     return;
+   }
    if(target.dataset.mailSuggestion){
      const input=document.querySelector('[data-mail-rule="'+target.dataset.category+'"] [name="keywords"]');
      const words=input.value.split(',').map(word=>word.trim()).filter(Boolean);
