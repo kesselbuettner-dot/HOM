@@ -181,12 +181,12 @@ function createCorrespondence({db,atomic,config=process.env,smtp,imap,parse,comp
         const replaced=!original||original.message_id===identifier||await removeStoredDraft(client,folders.trash,original).catch(()=>false);
         db.prepare('INSERT OR REPLACE INTO post_gmail_drafts VALUES(?,?,?,?,?,?,?)')
           .run(task.id,identifier,subject,draft.email,draft.text,Number(Boolean(attachment)),now());
-        return {notice:replaced?'Entwurf in Gmail unter „Entwürfe“ gespeichert.':
+        return {gmail_saved:true,notice:replaced?'Entwurf in Gmail unter „Entwürfe“ gespeichert.':
           'Entwurf in Gmail gespeichert. Eine ältere Fassung konnte dort nicht entfernt werden.'};
       } finally {lock.release();}
     } catch (err) {
       if (err.status) throw err;
-      return {notice:'Entwurf in HOM gespeichert. Das Speichern in Gmail ist fehlgeschlagen.'};
+      return {gmail_saved:false,notice:'Entwurf in HOM gespeichert. Das Speichern in Gmail ist fehlgeschlagen.'};
     } finally {client?.close();draftWriting.delete(task.id);}
   }
 
