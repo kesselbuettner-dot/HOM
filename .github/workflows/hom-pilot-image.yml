@@ -1,0 +1,43 @@
+name: HOM 2.0 Pilot-Image
+on:
+  push:
+    branches:
+      - codex/hom-2-0-pilot-image
+permissions:
+  contents: read
+
+jobs:
+  pilot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pilot-Image für UGREEN bauen
+        run: docker build --platform linux/amd64 --tag hom:2.0-pilot-4d46b94 .
+      - name: Start und Healthcheck prüfen
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --detach --name hom-pilot --env HOST=127.0.0.1 --env HOM_POST_HUMAN_REVIEW=1 hom:2.0-pilot-4d46b94
+          trap 'docker logs hom-pilot; docker rm -f hom-pilot >/dev/null' EXIT
+          for attempt in {1..20}; do
+            if docker exec hom-pilot node -e "fetch('http://127.0.0.1:4317/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"; then
+              exit 0
+            fi
+            sleep 2
+          done
+          exit 1
+      - name: Image exportieren
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker save hom:2.0-pilot-4d46b94 | gzip -n > hom-2.0-pilot-amd64.tar.gz
+          sha256sum hom-2.0-pilot-amd64.tar.gz > hom-2.0-pilot-amd64.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hom-2.0-pilot-amd64
+          path: |
+            hom-2.0-pilot-amd64.tar.gz
+            hom-2.0-pilot-amd64.sha256
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
