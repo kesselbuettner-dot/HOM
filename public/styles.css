@@ -6,6 +6,7 @@
 
 
 .sidebar nav button[hidden]{display:none!important}
+.btn[hidden]{display:none}
 .account-chip{font-size:12px;color:#496970;font-weight:650;white-space:nowrap}
 .admin-form{display:flex;flex-direction:column;gap:14px;margin-top:20px}
 .admin-form .field{display:flex;flex-direction:column;gap:7px}
