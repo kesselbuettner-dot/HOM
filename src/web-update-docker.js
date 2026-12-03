@@ -1,6 +1,7 @@
 'use strict';
 
 const {execFile,spawn}=require('node:child_process');
+const {get}=require('node:http');
 const {promisify}=require('node:util');
 const {open,rename,unlink}=require('node:fs/promises');
 const {resolve,join}=require('node:path');
@@ -22,7 +23,22 @@ async function docker(args,timeout=20000,overrides={}) {
     env:{...process.env,...overrides}})).stdout.trim();
 }
 
-function createDocker(env=process.env,run=docker,send=fetch) {
+function probeApp() {
+  return new Promise((resolve,reject)=>{
+    get('http://app:4317/healthz',{headers:{Host:'localhost:4317'},signal:AbortSignal.timeout(3000)},res=>{
+      res.setEncoding('utf8');
+      let body='';
+      res.on('data',chunk=>{
+        body+=chunk;
+        if (body.length>128) res.destroy(new Error('Unexpected health response'));
+      });
+      res.on('error',reject);
+      res.on('end',()=>resolve(res.statusCode===200&&body==='ok'));
+    }).on('error',reject);
+  });
+}
+
+function createDocker(env=process.env,run=docker,probe=probeApp) {
   const project=env.HOM_UPDATE_PROJECT||'hom';
   const directory=env.HOM_UPDATE_PROJECT_DIR;
   const files=(env.HOM_UPDATE_COMPOSE_FILES||'compose.yaml').split(',').map(path=>path.trim());
@@ -105,10 +121,7 @@ function createDocker(env=process.env,run=docker,send=fetch) {
           const attached=dataMount(active);
           if (attached.type!==volume.type||attached.source!==volume.source) throw new Error('Datenvolume wurde geändert.');
           // The updater is on the app's Compose network. Check its service name as well as Docker's health.
-          const response=await send('http://app:4317/healthz',{
-            headers:{Host:'localhost:4317'},redirect:'error',signal:AbortSignal.timeout(3000)
-          });
-          if (response.ok&&await response.text()==='ok') return;
+          if (await probe()) return;
         }
       } catch {}
       await pause(2000);
