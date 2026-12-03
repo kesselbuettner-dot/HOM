@@ -30,3 +30,23 @@ Bislang verwendet Caddy `tls internal`. Die Verbindung ist damit verschlüsselt,
 - Die App ist **nur für das Heimnetz** vorgesehen und ist keine rechtlich geprüfte Nebenkosten-/Heizkostenabrechnungssoftware.
 
 Für Änderungen an der Berechnungslogik und weitere Einschränkungen siehe [README.md](README.md).
+
+## HOM im Browser aktualisieren
+
+Unter **Hauseinstellungen** zeigt HOM Administratoren den installierten Stand im Vergleich zur veröffentlichten Version. Beim ersten Einbau muss der Update-Dienst einmal im vorhandenen UGREEN-Docker-Projekt gestartet werden. Danach läuft die Installation über **Update verfügbar → Update installieren**. Der Fortschritt zeigt den Download, den Neustart und die Betriebsbereitschaft an. Während des Neustarts die Seite geöffnet lassen. Nach erneuter Anmeldung oder nach einem Seitenneuladen liest HOM denselben Status vom Update-Dienst.
+
+### Einmaliger Einbau in UGREEN
+
+1. Die aktuell im UGREEN-Docker-Dialog verwendete YAML als `compose.yaml` neben der vorhandenen `.env` im NAS-Ordner ablegen. Das Projekt und die vorhandenen Volumes behalten. Vor der ersten Neubereitstellung das HOM-Datenvolume sichern.
+2. Die Ergänzungen aus `compose-ugreen-web-update.yaml` in dieselbe YAML einarbeiten. Beim Dienst `app` die beiden Werte für `image` und `pull_policy` aus der Vorlage übernehmen und die zusätzliche Variable sowie den Socket-Mount ergänzen, den Dienst `updater` hinzufügen und die beiden Volumes unten ergänzen. Das vorhandene Netzwerk des App-Dienstes für den Updater verwenden. Die Vorlage verwendet `hom_internal`. Den Inhalt der so ergänzten `compose.yaml` auch im UGREEN-Dialog verwenden.
+3. In der bereits vorhandenen `.env` `HOM_UPDATE_PROJECT_DIR` auf den absoluten NAS-Pfad des Compose-Ordners und `HOM_UPDATE_COMPOSE_FILES=compose.yaml` setzen. Den tatsächlichen Compose-Projektnamen als `HOM_UPDATE_PROJECT` eintragen, falls er von `hom` abweicht. Die bestehende `.env` mit Anmeldung, Paperless und Gmail beibehalten. Das bestehende Projekt einmal neu bereitstellen.
+
+Wer in Compose mehrere Dateien gemeinsam lädt, kann stattdessen die Vorlagendatei als zweite Datei verwenden. In diesem Fall beide Namen in der verwendeten Reihenfolge in `HOM_UPDATE_COMPOSE_FILES` eintragen. Der Compose-Ordner wird mit demselben absoluten Pfad in den Updater eingebunden, damit relative Dateiquellen auch auf dem NAS gleich aufgelöst werden. Die App hat ausschließlich Zugriff auf den internen Update-Socket. Der Docker-Socket gehört zum Updater und dessen Dienst hat keinen veröffentlichten Port.
+
+Der Dienst vergleicht die bereitgestellte Konfiguration und das Datenvolume mit der laufenden App. Bei Abweichungen die im Dialog verwendete YAML und die Datei im Compose-Ordner abgleichen. Der Download und die Image-Prüfung erfolgen vor dem Neustart. HOM ersetzt ausschließlich den Dienst `app`. Caddy, seine Zertifikate und die vorhandenen Volumes werden weiterverwendet.
+
+### Wiederherstellung
+
+Vor dem Wechsel sichert der Updater das vollständige App-Datenverzeichnis des gestoppten Containers im Volume `hom_update_state`. Das jeweilige Archiv heißt `daten-<Vorgangs-ID>.tar`. Scheitert der Start, versucht der Updater, das zuvor laufende Image wieder zu starten. Bereits ausgeführte Datenbankmigrationen werden dabei nicht automatisch zurückgesetzt.
+
+Wenn eine Datenmigration rückgängig gemacht werden muss, HOM stoppen und den aktuellen Datenstand separat sichern. Das zum Vorgang gehörende Archiv in ein separates Volume mit erhaltenen Besitzern und Rechten entpacken. Dieses Volume mit dem zuvor laufenden HOM-Image verbinden und zunächst den Healthcheck sowie die Anmeldung prüfen. Das ursprüngliche Datenvolume bis zur Abnahme behalten. Die Archive im Update-Volume belegen Speicherplatz und sollten bei der NAS-Sicherungsplanung berücksichtigt werden.

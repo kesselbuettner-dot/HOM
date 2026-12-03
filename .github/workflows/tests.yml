@@ -11,3 +11,56 @@ jobs:
         with:
           node-version: '22'
       - run: npm install --no-audit --no-fund && npm test
+  web-updater:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-audit --no-fund
+      - name: Updater mit Docker Compose abnehmen
+        shell: bash
+        run: |
+          set -euo pipefail
+          export HOM_UPDATE_PROJECT_DIR="$PWD"
+          export HOM_UPDATE_PROJECT=hom-updater-ci
+          hash=$(node -p "require('bcryptjs').hashSync('CI password for temporary container', 10)")
+          printf "HOM_PASSWORD_HASH='%s'\n" "$hash" > .env
+          compose=(docker compose -p "$HOM_UPDATE_PROJECT" -f compose.yaml -f compose-ugreen-web-update.yaml)
+          trap '"${compose[@]}" logs updater; "${compose[@]}" down --volumes' EXIT
+          docker pull ghcr.io/kesselbuettner-dot/hom:latest
+          docker build --file Dockerfile.updater --tag ghcr.io/kesselbuettner-dot/hom:updater .
+          "${compose[@]}" up --detach --no-deps --pull never --wait app updater
+          "${compose[@]}" exec -T updater node - <<'JS'
+          const {createDocker,image}=require('./src/web-update-docker');
+          const {publishedImage}=require('./src/web-update-registry');
+          const {randomUUID}=require('node:crypto');
+          (async()=>{
+            const docker=createDocker();
+            const old=await docker.app();
+            const publication=await publishedImage(await docker.imageInfo(old.Image));
+            await docker.validate(old,publication.manifest);
+            await docker.pull(publication.manifest,publication.id);
+            await docker.stop(old.Id);
+            await docker.backup(old.Id,randomUUID());
+            await docker.deploy(image+'@'+publication.manifest,docker.dataMount(old));
+            await docker.waitHealthy(publication.id,docker.dataMount(old));
+            const current=await docker.app();
+            if (current.Id===old.Id||current.Image!==publication.id||
+                current.Mounts.find(mount=>mount.Destination==='/app/data').Name!==
+                old.Mounts.find(mount=>mount.Destination==='/app/data').Name) throw Error('Container oder Datenvolume unerwartet');
+            await docker.validate(current,publication.manifest);
+          })().catch(error=>{console.error(error.message);process.exitCode=1;});
+          JS
+          "${compose[@]}" exec -T app node - <<'JS'
+          const http=require('node:http');
+          http.get({socketPath:'/run/hom-update/control.sock',path:'/status'},response=>{
+            let body='';
+            response.on('data',data=>{body+=data;});
+            response.on('end',()=>{
+              const status=JSON.parse(body);
+              if(response.statusCode!==200||status.available!==false) process.exitCode=1;
+            });
+          }).on('error',()=>{process.exitCode=1;});
+          JS

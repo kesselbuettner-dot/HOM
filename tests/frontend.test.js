@@ -162,3 +162,40 @@ test('HOM 2.0 behält die Aufgabenauswahl beim Zurückgehen und bei einem Speich
  assert.equal(requests[0].request_id,requests[1].request_id);
  assert.deepEqual(requests[1].task_types,['cancel']);
 });
+
+test('Browser-Update zeigt nur bei einem Angebot einen Knopf und bleibt beim Neustart im Fortschritt',async()=>{
+ const ctx=pageRender(),scheduled=[];
+ const progress={hidden:true,removeAttribute(name){delete this[name];}};
+ const offer={hidden:true,dataset:{}};
+ const status={textContent:'',append(value){this.textContent+=value;}};
+ const panel={isConnected:true,querySelector(selector){
+  return selector==='progress'?progress:selector==='[role="status"]'?status:offer;
+ }};
+ let response={configured:true,available:false};
+ Object.assign(ctx,{
+  clearTimeout(){},setTimeout(fn,delay){scheduled.push(delay);},
+  AbortSignal,webUpdateFixture:panel,api:async()=>{if(response instanceof Error)throw response;return response;}
+ });
+ vm.runInContext("account={role:'admin'};view='settings';window={};",ctx);
+ ctx.document.getElementById=()=>panel;
+ const load=()=>vm.runInContext('loadWebUpdate()',ctx);
+ await load();
+ assert.equal(offer.hidden,true);
+ assert.equal(status.textContent,'Auf dem neuesten Stand');
+ response={configured:true,available:true,target:'sha256:test'};
+ await load();
+ assert.equal(offer.hidden,false);
+ response={configured:true,operation:{phase:'downloading'}};
+ await load();
+ assert.equal(progress.hidden,false);
+ assert.equal(status.textContent,'Wird geladen');
+ response=new Error('Gateway unavailable');
+ await load();
+ assert.equal(progress.hidden,false);
+ assert.match(status.textContent,/Warte auf die Verbindung/);
+ assert.equal(scheduled.at(-1),2000);
+ response={configured:true,available:false,operation:{phase:'done',updated:new Date().toISOString()}};
+ await load();
+ assert.equal(progress.value,100);
+ assert.equal(status.textContent,'Update fertig');
+});

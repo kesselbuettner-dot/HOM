@@ -75,6 +75,19 @@ test('Admin kann Accounts verwalten, Titel ändern; Mitglieder dürfen alle Haus
   const family=await login('FAMILIE1','EigenesFamilienPasswort!234');
   r=await request('/api/auth/me','GET',undefined,family);
   assert.equal(r.value.user.role,'user');
+  await t.test('Browser-Update ist nur für Administratoren sichtbar und freigeschaltet',async()=>{
+    assert.equal((await request('/api/web-update')).resp.status,401);
+    assert.deepEqual((await request('/api/web-update','GET',undefined,admin)).value,{configured:false});
+    assert.equal((await request('/api/web-update','GET',undefined,family)).resp.status,403);
+    const target='sha256:'+'1'.repeat(64);
+    assert.equal((await request('/api/web-update','POST',{target},family)).resp.status,403);
+    process.env.HOM_WEB_UPDATE='1';
+    try {
+      assert.equal((await request('/api/web-update','POST',{target,command:'test'},admin)).resp.status,400);
+      assert.equal((await fetch(base+'/api/web-update',{method:'POST',headers:{cookie:admin,'Content-Type':'application/json'},
+        body:JSON.stringify({target})})).status,403);
+    } finally {delete process.env.HOM_WEB_UPDATE;}
+  });
   await t.test('Aufgabenfreigabe folgt nur dem aktuellen Namenstag der angemeldeten Person',async()=>{
     assert.equal((await request('/api/my-tasks','GET',undefined,family)).resp.status,403);
     assert.equal((await request('/api/paperless/test-private','POST',{document_id:100},admin)).value.denied,true);

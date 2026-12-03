@@ -34,3 +34,6 @@
 
 .review-automation-row {display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:.8rem 0}
 .review-automation-row + .review-automation-row {border-top:1px solid #dbe5e7}
+
+#webUpdate progress { width: 100%; margin-bottom: .75rem; accent-color: var(--accent); }
+.web-update-actions { display: flex; flex-wrap: wrap; gap: .75rem; }

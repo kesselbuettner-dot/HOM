@@ -41,6 +41,15 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Update-Dienst veröffentlichen
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.updater
+          platforms: linux/amd64
+          push: true
+          tags: ghcr.io/kesselbuettner-dot/hom:updater
+
       - name: Docker Image bauen und veröffentlichen
         uses: docker/build-push-action@v6
         with:

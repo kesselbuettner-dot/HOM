@@ -1,0 +1,6 @@
+FROM docker:28-cli
+RUN apk add --no-cache nodejs
+WORKDIR /app
+COPY src/web-update*.js ./src/
+ENV NODE_ENV=production
+ENTRYPOINT ["node","src/web-update-worker.js"]
