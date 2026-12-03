@@ -33,6 +33,9 @@ const schema={
   action_required:'boolean|null', no_action_evidence:'OCR-Zitat für eine bereits beglichene Rechnung, Lastschrift oder einen Nullsaldo; sonst null',
   review_note:'string|null', sender:'string|null', recipient:'string|null',
   invoice_number:'string|null', invoice_date:'YYYY-MM-DD|null',
+  invoice_date_evidence:'OCR-Zitat mit Rechnungsdatum; sonst null',
+  discount_due:'YYYY-MM-DD|null', discount_due_evidence:'OCR-Zitat mit Skontofrist; sonst null',
+  payment_status:'paid|direct_debit|due|unknown', payment_status_evidence:'OCR-Zitat zum Zahlungsstatus; sonst null',
   payment_recipient:'string|null', summary:'string|null',
   subject:'Kurzer, wörtlicher Betreff oder Dokumentgegenstand aus dem OCR-Text; sonst null',
   payment:{amount_cents:'integer',currency:'ISO 4217',due:'YYYY-MM-DD|null',evidence:'OCR-Zitat mit fälligem Endbetrag und Währung',due_evidence:'OCR-Zitat mit endgültigem Zahlungsziel; sonst null'},
@@ -265,6 +268,28 @@ function validate(raw,content,today) {
     const quote=short(value,600);
     return quote&&normalized(quote).length>=8&&ocr.includes(normalized(quote))?normalized(quote):null;
   };
+  if (data.type==='invoice') {
+    const invoiceSource=evidence(raw.invoice_date_evidence);
+    const discountSource=evidence(raw.discount_due_evidence);
+    const statusSource=evidence(raw.payment_status_evidence)||evidence(raw.no_action_evidence);
+    const predicates={
+      paid:/bezahlt|beglichen|zahlung.{0,30}erhalten|bereits.{0,15}überwiesen/,
+      direct_debit:/wird.{0,30}eingezogen|wird.{0,30}abgebucht/,
+      due:/zahlungsziel|fällig|zahlbar|(?:offener|noch zu zahlender) betrag|überweisen.{0,70}\bbis\b/
+    };
+    const status=Object.keys(predicates).find(key=>statusSource&&predicates[key].test(statusSource));
+    data.invoice_facts={
+      invoice_date:invoiceSource&&data.invoice_date&&sourceDate(data.invoice_date,invoiceSource)
+        ?{value:data.invoice_date,evidence:invoiceSource}:null,
+      discount_due:discountSource&&/skonto/.test(discountSource)&&raw.discount_due
+        ?{value:sourceDate(raw.discount_due,discountSource),evidence:discountSource}:null,
+      payment_status:status?{value:status,evidence:statusSource}:{value:'unknown',evidence:null},
+      payment_due:null
+    };
+    if (!data.invoice_facts.discount_due?.value) data.invoice_facts.discount_due=null;
+    if (data.invoice_date&&!data.invoice_facts.invoice_date)
+      issues.add('Für das Rechnungsdatum fehlt eine eigene Fundstelle.');
+  }
   const cancellation=raw.cancellation;
   if (cancellation&&typeof cancellation==='object'&&!Array.isArray(cancellation)) {
     const source=evidence(cancellation.evidence);
@@ -303,9 +328,13 @@ function validate(raw,content,today) {
         source&&aliases[currency].test(source)&&new Set(values).size===1&&values.includes(amount_cents)&&
         !/\bguthaben\b|\blastschrift\b|\bbereits\s+(?:bezahlt|beglichen|überwiesen)\b|\bwird\s+eingezogen\b/.test(source)&&data.payment_recipient) {
       const dueEvidence=evidence(raw.payment.due_evidence);
-      const deadlineSource=dueEvidence&&/zahlungsziel|fällig|zahlbar|zahlung.{0,30}\bbis\b/.test(dueEvidence)
-        ?dueEvidence:source;
-      payment={amount_cents,currency,due:sourceDate(due,deadlineSource)};
+      const deadlineSource=[dueEvidence,source].find(quote=>quote&&
+        /zahlungsziel|fällig|zahlbar|überweisen.{0,70}\bbis\b/.test(quote)&&!/skonto/.test(quote));
+      const paymentDue=due&&deadlineSource?sourceDate(due,deadlineSource):null;
+      if (due&&!paymentDue) issues.add('Für das reguläre Zahlungsziel fehlt eine eindeutige Fundstelle.');
+      payment={amount_cents,currency,due:paymentDue};
+      if (paymentDue&&data.invoice_facts)
+        data.invoice_facts.payment_due={value:paymentDue,evidence:deadlineSource};
     } else {
       issues.add('Zahlbetrag, Währung oder Zahlungsempfänger sind nicht eindeutig belegt.');
     }
@@ -323,7 +352,7 @@ function validate(raw,content,today) {
     if (!data.invoice_number||!data.invoice_date||!payment&&!noPaymentProven)
       issues.add('Rechnungsnummer, Rechnungsdatum oder Zahlungsbedarf erfordern eine Prüfung.');
   }
-  if (pay&&payment) pay.due=payment.due||pay.due;
+  if (pay&&payment) pay.due=payment.due;
   return {data,actions,payment,issues:[...issues]};
 }
 
@@ -361,6 +390,13 @@ async function analyzeDocument(garlic,document,prompts,today,mayContinue=()=>tru
     }
   }
   const data={...primary.data};
+  if (data.type==='invoice') {
+    data.invoice_facts={};
+    for (const key of ['invoice_date','payment_due','discount_due','payment_status']) {
+      const facts=sections.map(section=>section.data.invoice_facts?.[key]).filter(fact=>fact?.evidence);
+      data.invoice_facts[key]=new Set(facts.map(fact=>fact.value)).size===1?facts[0]:null;
+    }
+  }
   if (candidate) data.cancellation={
     ...candidate,due:dates.size===1?[...dates][0]:null,
     assessment:dates.size>1?'Mehrere mögliche Kündigungstermine im Dokument gefunden. Klauseln und Vertragsstand gemeinsam prüfen.':candidate.assessment

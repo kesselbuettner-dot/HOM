@@ -15,7 +15,8 @@ const text='Muster GmbH\nAn Wohnhaus Nord\nRechnung R-100 vom 01.12.2026.\n'+quo
 function invoice() {
   return {
     type:'invoice',confidence:'high',action_required:true,no_action_evidence:null,review_note:null,sender:'Muster GmbH',recipient:'Wohnhaus Nord',
-    invoice_number:'R-100',invoice_date:'2026-12-01',payment_recipient:'Muster GmbH',summary:'Die Rechnung ist offen.',
+    invoice_number:'R-100',invoice_date:'2026-12-01',invoice_date_evidence:'Rechnung R-100 vom 01.12.2026.',
+    payment_status:'due',payment_status_evidence:quote,payment_recipient:'Muster GmbH',summary:'Die Rechnung ist offen.',
     payment:{amount_cents:124560,currency:'EUR',due,evidence:quote},
     actions:[
       {kind:'pay',description:'Offenen Betrag überweisen.',priority:'normal',due,evidence:quote},
@@ -45,8 +46,18 @@ test('Garlic: OCR-Belege und Form der Analyse werden validiert',()=>{
   skonto.payment.evidence=total;
   skonto.payment.due_evidence=deadline;
   skonto.actions[0].evidence=deadline;
-  const withSkonto=text+'\n'+total+'\nBei früherer Zahlung 2% Skonto (=24,91 EUR).\n'+deadline;
-  assert.deepEqual(validate(skonto,withSkonto).issues,[]);
+  skonto.discount_due='2026-12-10';
+  skonto.discount_due_evidence='Bei Zahlung bis 10.12.2026 gelten 2% Skonto.';
+  const withSkonto=text+'\n'+total+'\n'+skonto.discount_due_evidence+'\n'+deadline;
+  const result=validate(skonto,withSkonto);
+  assert.deepEqual(result.issues,[]);
+  assert.equal(result.data.invoice_facts.discount_due.value,'2026-12-10');
+  assert.equal(result.data.invoice_facts.payment_due.value,due);
+  assert.equal(result.data.invoice_facts.invoice_date.value,'2026-12-01');
+  assert.equal(result.data.invoice_facts.payment_status.value,'due');
+  skonto.payment.due='2026-12-10';
+  skonto.payment.due_evidence=skonto.discount_due_evidence;
+  assert.equal(validate(skonto,withSkonto).data.invoice_facts.payment_due,null);
 });
 
 test('Garlic meldet aktiven Auftrag, Abschnitt und wartende Gmail-Prüfung',async()=>{

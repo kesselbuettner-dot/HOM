@@ -7,7 +7,7 @@ const postSections={
 };
 const postReview={
   queued:'Wartet auf KI-Prüfung',running:'Wird geprüft',passed:'Erfolgreich geprüft',
-  manual:'Manuelle Prüfung erforderlich',failed:'Prüfung fehlgeschlagen'
+  manual:'Manuelle Prüfung erforderlich',failed:'Technisch ungeprüft'
 };
 const postArchive={present:'In Paperless vorhanden',metadata:'Metadaten vollständig',complete:'Datei und Metadaten vorhanden'};
 const postTaskStatus={open:'Offen',progress:'In Bearbeitung',waiting:'Wartet auf Rückmeldung',done:'Erledigt'};
@@ -20,7 +20,7 @@ const postEvents={
   review_decision:'Prüfentscheidung',review_metadata:'Paperless-Rückschreibung',title_updated:'Paperless-Titel aktualisiert',title_skipped:'Paperless-Titel beibehalten',proposal_discarded:'Vorschlag verworfen',
   discovered:'Dokument erfasst',queued_change:'Änderung erkannt',started:'Prüfung gestartet',
   manual:'Manuelle Prüfung erforderlich',passed:'KI-Prüfung abgeschlossen',retry:'Wiederholung geplant',
-  failed:'Prüfung fehlgeschlagen',task_upsert:'Aufgabe angelegt oder aktualisiert',access_removed:'Archivfreigabe entzogen',
+  failed:'Technisch ungeprüft',task_upsert:'Aufgabe angelegt oder aktualisiert',access_removed:'Archivfreigabe entzogen',
   mail_send:'E-Mail-Versand',unchanged:'Analyse weiterhin gültig',manual_retry:'Erneute Prüfung angefordert',manual_approved:'Prüfung manuell bestätigt',
   payment_confirmed:'Zahlung manuell bestätigt',payment_edited:'Zahlungsdaten erfasst',task_created:'Aufgabe angelegt',task_edited:'Aufgabe bearbeitet'
 };
@@ -392,6 +392,15 @@ function postDetail(doc){
     ['Zahlungsempfänger',payment?.recipient||info.payment_recipient],['Zahlbetrag',payment?postMoney(payment):null],
     ['Fälligkeit',payment?.due?dateDE(payment.due):null],['Bezahlt am',doc.paid_at?postTime(doc.paid_at):null]
   ];
+  const invoiceFacts=[['Rechnungsdatum','invoice_date'],['Reguläres Zahlungsziel','payment_due'],
+    ['Skontofrist','discount_due'],['Zahlungsstatus','payment_status']];
+  const statuses={paid:'Bezahlt',direct_debit:'Wird eingezogen',due:'Offen',unknown:'Unklar'};
+  const invoiceEvidence=info.invoice_facts?'<h3>Zahlungsangaben und Fundstellen</h3><dl class="post-fields">'+
+    invoiceFacts.map(([label,key])=>{
+      const fact=info.invoice_facts[key];
+      const value=fact?.value?(key==='payment_status'?statuses[fact.value]:dateDE(fact.value)):'Nicht belegt';
+      return '<dt>'+E(label)+'</dt><dd>'+E(value)+(fact?.evidence?'<p class="tiny muted">'+E(fact.evidence)+'</p>':'')+'</dd>';
+    }).join('')+'</dl>':'';
   const history=doc.history.map(entry=>tr([E(postTime(entry.at)),E(entry.actor),E(postEvents[entry.event]||entry.event),
     E(entry.event==='review_decision'?postDecisions[entry.detail]:entry.event==='task_upsert'?postKinds[entry.detail]:entry.detail)])).join('');
   const actions=postButton(postAiReturn?'Zu den KI-Aufgaben':'Zur Übersicht','back')+
@@ -401,6 +410,7 @@ function postDetail(doc){
       (info.summary?'<p>'+E(info.summary)+'</p>':'')+
       (info.review_note?'<p class="muted">'+E(info.review_note)+'</p>':'')+
       postCancellation(info)+
+      invoiceEvidence+
       (info.section_deadlines?.length?'<h3>Fristen aus der Abschnittsprüfung</h3><ul>'+
         info.section_deadlines.map(item=>'<li>'+E(dateDE(item.due))+' · '+E(item.description)+'</li>').join('')+'</ul>':'')+
       '<dl class="post-fields">'+fields.filter(([,value])=>value).map(([label,value])=>'<dt>'+E(label)+'</dt><dd>'+E(value)+'</dd>').join('')+'</dl>'+

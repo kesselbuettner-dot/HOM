@@ -225,8 +225,10 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
       const now=Date.now();
       const row=db.prepare(
         "SELECT * FROM post_documents WHERE scope=? AND visible=1 AND "+
-        "((review='queued' AND retry_at<=?) OR (review='running' AND lease_until<=?)) ORDER BY review_priority DESC,id DESC LIMIT 1"
-      ).get(s,now,now);
+        "((review='queued' AND retry_at<=?) OR (review='running' AND lease_until<=?) OR "+
+        "(review='failed' AND retry_at<=? AND issue IN ('Garlic ist zurzeit nicht erreichbar.','Garlic hat das Zeitlimit überschritten.'))) "+
+        "ORDER BY review_priority DESC,(review='failed'),CASE WHEN review='failed' THEN retry_at END,id DESC LIMIT 1"
+      ).get(s,now,now,now);
       if (!row) return null;
       row.lease=randomUUID();
       db.prepare("UPDATE post_documents SET review='running',lease=?,lease_until=?,updated=? WHERE scope=? AND id=?")
@@ -329,7 +331,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
         return;
       }
       const reviewPrompts=prompts(),reviewDate=today();
-      const cacheKey=hash({digest,prompts:reviewPrompts,date:reviewDate,model:garlic.model,version:2,ruleKey});
+      const cacheKey=hash({digest,prompts:reviewPrompts,date:reviewDate,model:garlic.model,version:3,ruleKey});
       db.prepare('DELETE FROM post_analysis_parts WHERE scope=? AND document_id=? AND cache_key<>?').run(row.scope,row.id,cacheKey);
       track(null,row.id,'Vollständigen Dokumentinhalt prüfen');
       let result=await analyzeDocument(garlic,input,reviewPrompts,reviewDate,()=>{
@@ -410,7 +412,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
         const message=err.status||['configuration','invalid_response','garlic_http','garlic_timeout','garlic_unreachable'].includes(err.code)
           ? err.message : 'Interner Fehler bei der Dokumentenprüfung.';
         db.prepare('UPDATE post_documents SET review=?,issue=?,attempts=?,retry_at=?,lease=NULL,lease_until=NULL,updated=? WHERE scope=? AND id=?')
-          .run(review,message,attempts,Date.now()+30000*2**(attempts-1),isoNow(),row.scope,row.id);
+          .run(review,message,attempts,Date.now()+(review==='failed'?86400000:30000*2**(attempts-1)),isoNow(),row.scope,row.id);
         event(row.scope,row.id,'HOME',review==='failed'?'failed':'retry',message);
       });
     }
