@@ -105,7 +105,9 @@ function createDocker(env=process.env,run=docker,send=fetch) {
           const attached=dataMount(active);
           if (attached.type!==volume.type||attached.source!==volume.source) throw new Error('Datenvolume wurde geändert.');
           // The updater is on the app's Compose network. Check its service name as well as Docker's health.
-          const response=await send('http://app:4317/healthz',{redirect:'error',signal:AbortSignal.timeout(3000)});
+          const response=await send('http://app:4317/healthz',{
+            headers:{Host:'localhost:4317'},redirect:'error',signal:AbortSignal.timeout(3000)
+          });
           if (response.ok&&await response.text()==='ok') return;
         }
       } catch {}
