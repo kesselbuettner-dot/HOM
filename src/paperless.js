@@ -245,8 +245,12 @@ function createClient(config=process.env,send=globalThis.fetch){
     }
     if(!Object.keys(patch).length) return {...doc,naming_note:'Titel und Rechnungsmetadaten sind bereits aktuell.'};
     const result=await patchDocument(doc,patch,stillCurrent);
-    if(result?.naming_note&&result.title===doc.title&&patch.title&&Object.keys(patch).length>1)
-      return patchDocument(doc,{title:patch.title},stillCurrent);
+    if(result?.metadata_error&&result.title===doc.title&&patch.title&&Object.keys(patch).length>1){
+      const fallback=await patchDocument(doc,{title:patch.title},stillCurrent);
+      if(fallback&&!fallback.metadata_error) return {...fallback,metadata_partial:true,
+        naming_note:'Titel gespeichert. Weitere Rechnungsmetadaten konnten nicht übernommen werden.'};
+      return fallback;
+    }
     return result;
   }
   function canName(doc){
@@ -272,11 +276,14 @@ function createClient(config=process.env,send=globalThis.fetch){
     try {
       const response=await json('/api/documents/'+doc.id+'/',undefined,patch);
       const saved=workflowDetails(response,doc.id);
-      return patch.title&&saved.title!==patch.title?
-        {...saved,naming_note:'Paperless hat den angeforderten Titel nicht übernommen.'}:saved;
+      const unconfirmed=Object.keys(patch).filter(field=>field==='tags'?
+        patch.tags.some(tag=>!saved.tags.includes(tag)):saved[field]!==patch[field]);
+      return unconfirmed.length?{...saved,metadata_error:true,
+        ...(unconfirmed.length<Object.keys(patch).length?{metadata_partial:true}:{}),
+        naming_note:'Paperless hat nicht alle angeforderten Metadaten bestätigt.'}:saved;
     } catch(err) {
       if(!err.status) throw err;
-      return {...doc,naming_note:'Paperless konnte die Titeländerung nicht bestätigen ('+err.message+')'};
+      return {...doc,metadata_error:true,naming_note:'Paperless konnte die Titeländerung nicht bestätigen ('+err.message+')'};
     }
   }
   return {status,fingerprint,search,document,preview,privateProbe,workflowScope,workflowPage,workflowDocument,workflowPreview,memberDocumentIds,readableWorkflow,applyInvoiceMetadata,applyDocumentTitle};

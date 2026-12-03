@@ -311,6 +311,12 @@ async function handle(req,res){
          return send(res,200,post.overview(u.searchParams.get('filter')||'open',Number(u.searchParams.get('page')||1)));
        if (req.method==='GET'&&p==='/api/post/review-batch')
          return send(res,200,post.reviewBatch());
+       if (req.method==='GET'&&p==='/api/post/ai-tasks')
+         return send(res,200,post.listAiTasks(Number(u.searchParams.get('page')||1)));
+       if (p==='/api/post/rules') {
+         if (req.method==='GET') return send(res,200,post.listRules());
+         if (req.method==='PATCH') return send(res,200,post.saveRule(await parseBody(req),user.username));
+       }
        const postPreviewMatch=p.match(/^\/api\/post\/documents\/(\d+)\/preview$/);
        if (req.method==='GET'&&postPreviewMatch)
          return sendPaperlessPreview(res,await post.preview(postPreviewMatch[1]),{sandbox:false});

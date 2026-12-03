@@ -34,3 +34,19 @@ Paperless-Token und Garlic-Schlüssel bleiben serverseitig in der lokalen Konfig
 Der Dokumentenworkflow speichert Verknüpfungen, Analyseergebnisse, Aufgaben, Status und Historie im regulären HOM-SQLite-Volume. Für eine vollständige Sicherung das HOM-Datenvolume bei angehaltener App sichern. Der bestehende JSON-Export dient weiterhin der Hauskosten-Datensicherung. Paperless separat sichern.
 
 Für die Inbetriebnahme anhand eines Testscans Import, KI-Ergebnis, Original-Link, Aufgabenstatus und einen erneuten Abgleich prüfen. Bei Testrechnungen die Zahlungsbestätigung ausschließlich nach Prüfung der Daten als manuellen Schritt testen. Die automatisierten Tests laufen mit simulierten HTTP-Antworten von Paperless und Garlic und einer isolierten SQLite-Datenbank.
+
+## HOM 2.0 im Pilotbetrieb
+
+Vor dem Einsatz auf dem NAS den aktuell installierten Image-Digest und die verwendete Compose-Datei festhalten. HOM kurz stoppen und das gesamte eingebundene Datenverzeichnis sichern, einschließlich SQLite, zugehöriger WAL-Dateien und Anhänge. Der JSON-Export der Hauskosten enthält den Posteingang nicht. Für die Abnahme eine Kopie des Datenverzeichnisses und freigegebene Testdokumente verwenden. Paperless-Schreibzugriff und ein separates Gmail-Testkonto erst für die jeweiligen Integrationsprüfungen einrichten.
+
+| Variable | Wirkung |
+| --- | --- |
+| `HOM_POST_HUMAN_REVIEW=1` | Schaltet Prüfstapel, KI-Aufgaben und Dokumentregeln frei. Standardmäßig ist der Modus aus. |
+| `HOM_POST_REVIEW_IDS=12,34` | Beschränkt den neuen Ablauf auf die angegebenen Paperless-IDs. Ein leerer Wert verwendet den neuen Ablauf für alle freigegebenen Dokumente. Historische Analysen werden dabei nicht pauschal in den Prüfstapel übernommen. Eine gezielte erneute Prüfung kann sie in den Stapel aufnehmen. |
+| `HOM_POST_REVIEW_AUTO_PAY=1` | Erlaubt auch im neuen Ablauf die bisherige automatische Anlage eindeutig belegter Zahlungsaufgaben. Standardmäßig wird eine neue Zahlungsaufgabe als Vorschlag zur Auswahl angeboten. |
+
+Die Archiventscheidung bestätigt das vorhandene Paperless-Dokument in HOM. Das zusätzliche Kontrollkästchen erlaubt die Rückschreibung gemäß den vorhandenen Paperless-Einstellungen für Titel und Rechnungsmetadaten. Rückmeldefehler erscheinen bei der Entscheidung. Im neuen Modus findet diese Rückschreibung erst nach der ausdrücklichen Archivbestätigung statt.
+
+Für die Abnahme je ein Dokument archivieren, ohne Weiterbearbeitung abschließen und erneut prüfen. Einen bestätigten Altvorgang mit Zahlung, einen älteren laufenden Vertrag und einen Scan ohne OCR prüfen. Die Paperless-Freigabe eines Testdokuments zwischen Öffnen und Speichern entziehen. Einen Mailauftrag auswählen und für den Test die Modellverbindung unterbrechen. Nach Neustart und Wiederholung muss derselbe Auftrag bestehen bleiben. Einen bereits angelegten Gmail-Entwurf abgleichen, bearbeiten, speichern und den Versand der gespeicherten Fassung an die Testadresse bestätigen.
+
+Aus einer gespeicherten Aufgabenkorrektur kann über „Als Regel vormerken“ ein inaktiver Entwurf erstellt werden. Jede Bearbeitung oder Änderung der Aktivierung erzeugt eine Version. Aktive Regeln werden bei der nächsten Dokumentprüfung nach Reihenfolge ausgewertet. Für dieselbe Aufgabenart gilt die erste passende Regel. Eine Änderung am aktiven Regelsatz führt bei der nächsten Prüfung zu einer neuen Analyse, falls HOM sonst ein altes Ergebnis wiederverwenden würde. Eine gezielte Nachprüfung wendet die neuen Regeln sofort auf das ausgewählte Dokument an.

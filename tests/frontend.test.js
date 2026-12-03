@@ -112,3 +112,53 @@ test('Gmail zeigt Gesamtfortschritt, dauerhafte Verschiebungen und den aktuellen
  vm.runInContext("account={role:'admin'}",ctx);
  assert.match(vm.runInContext('settingsPage()',ctx),/id="mailRuleProgress"/);
 });
+
+test('HOM 2.0 behält die Aufgabenauswahl beim Zurückgehen und bei einem Speicherkonflikt',async()=>{
+ const ctx=pageRender(),listeners={},requests=[];
+ const entries=[['choice','tasks'],['task_types','cancel']];
+ Object.assign(ctx,{
+   crypto:require('node:crypto').webcrypto,
+   window:{scrollTo(){}},clearTimeout(){},setTimeout(){},
+   document:{addEventListener:(type,handler)=>{listeners[type]=handler;}},
+   FormData:class {
+     constructor(form){this.entries=form.entries;}
+     [Symbol.iterator](){return this.entries.values();}
+     get(key){return this.entries.find(([name])=>name===key)?.[1];}
+     getAll(key){return this.entries.filter(([name])=>name===key).map(([,value])=>value);}
+     has(key){return this.get(key)!==undefined;}
+   }
+ });
+ vm.runInContext(fs.readFileSync(path.join(__dirname,'..','public','post-ui.js'),'utf8'),ctx);
+ vm.runInContext("view='post';postFilter='human';postHuman=true;notify=()=>{};refreshPostBadge=()=>{}",ctx);
+ ctx.api=async(url,options)=>{
+   if (url==='/api/post/review-batch') return {ids:[1,2]};
+   const id=Number(url.split('/').at(-1));
+   if (options?.method==='PATCH') {
+     requests.push(JSON.parse(options.body));
+     if (requests.length===1) throw Error('Konflikt');
+     return {ok:true};
+   }
+   return {id,title:'Vertrag '+id,review:'passed',tasks:[],history:[],review_control:{
+     revision:'revision-'+id,pending:true,proposals:[{kind:'cancel',description:'Vertrag kündigen.'}]
+   }};
+ };
+ const click=async command=>{
+   const button={dataset:{postCommand:command}};
+   await listeners.click({target:{closest:selector=>selector==='[data-post-command]'?button:null}});
+ };
+ const form={dataset:{postForm:'decision',revision:'revision-1'},entries,querySelectorAll:()=>[]};
+ const submit=()=>listeners.submit({target:form,preventDefault(){},submitter:{}});
+ const html=()=>vm.runInContext('root.innerHTML',ctx);
+ await click('start-batch');
+ listeners.change({target:{form}});
+ await click('skip-batch');
+ assert.match(html(),/Dokument 2 von 2/);
+ await click('previous-batch');
+ assert.match(html(),/name="task_types" value="cancel" checked/);
+ await submit();
+ assert.match(html(),/Dokument 1 von 2/);
+ await submit();
+ assert.match(html(),/Dokument 2 von 2/);
+ assert.equal(requests[0].request_id,requests[1].request_id);
+ assert.deepEqual(requests[1].task_types,['cancel']);
+});
