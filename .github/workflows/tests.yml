@@ -29,25 +29,28 @@ jobs:
           printf "HOM_PASSWORD_HASH='%s'\n" "$hash" > .env
           compose=(docker compose -p "$HOM_UPDATE_PROJECT" -f compose.yaml -f compose-ugreen-web-update.yaml)
           trap '"${compose[@]}" logs updater; "${compose[@]}" down --volumes' EXIT
-          docker pull ghcr.io/kesselbuettner-dot/hom:latest
+          previous=ghcr.io/kesselbuettner-dot/hom:sha-1017ea0fb9f83b3c070d7f3e1a644ab42806feae
+          printf 'HOM_APP_IMAGE=%s\n' "$previous" >> .env
+          docker pull "$previous"
           docker build --file Dockerfile.updater --tag ghcr.io/kesselbuettner-dot/hom:updater .
           "${compose[@]}" up --detach --no-deps --pull never --wait app updater
           "${compose[@]}" exec -T updater node - <<'JS'
           const {createDocker,image}=require('./src/web-update-docker');
-          const {publishedImage}=require('./src/web-update-registry');
+          const {publishedImage,isPublication}=require('./src/web-update-registry');
           const {randomUUID}=require('node:crypto');
           (async()=>{
             const docker=createDocker();
             const old=await docker.app();
             const publication=await publishedImage(await docker.imageInfo(old.Image));
+            if (isPublication(old,publication)) throw Error('Für den Test werden zwei verschiedene veröffentlichte Images benötigt.');
             await docker.validate(old,publication.manifest);
-            await docker.pull(publication.manifest,publication.id);
+            const pinnedId=await docker.pull(publication.manifest,publication.id);
             await docker.stop(old.Id);
             await docker.backup(old.Id,randomUUID());
             await docker.deploy(image+'@'+publication.manifest,docker.dataMount(old));
-            await docker.waitHealthy(publication.id,docker.dataMount(old));
+            await docker.waitHealthy(pinnedId,docker.dataMount(old),publication.manifest);
             const current=await docker.app();
-            if (current.Id===old.Id||current.Image!==publication.id||
+            if (current.Id===old.Id||!isPublication(current,publication)||
                 current.Mounts.find(mount=>mount.Destination==='/app/data').Name!==
                 old.Mounts.find(mount=>mount.Destination==='/app/data').Name) throw Error('Container oder Datenvolume unerwartet');
             await docker.validate(current,publication.manifest);

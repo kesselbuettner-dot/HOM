@@ -88,19 +88,20 @@ function createDocker(env=process.env,run=docker,send=fetch) {
   async function pull(target,expected) {
     await run(['pull',image+'@'+target],600000);
     const pulled=await imageInfo(image+'@'+target);
-    if (pulled.Id!==expected) throw error('Das geladene Image hat eine unerwartete Kennung.',502);
+    if (pulled.Id!==expected&&pulled.Id!==target) throw error('Das geladene Image hat eine unerwartete Kennung.',502);
+    return pulled.Id;
   }
   async function deploy(reference,volume) {
     const {config,over}=await pinnedConfig(reference);
     verifyVolume(config,volume);
     await run([...compose,'up','-d','--no-deps','--force-recreate','--no-build','--pull','never','app'],120000,over);
   }
-  async function waitHealthy(expected,volume) {
+  async function waitHealthy(expected,volume,manifest) {
     const deadline=Date.now()+150000;
     do {
       try {
         const active=await app();
-        if (active?.Image===expected&&active.State.Running&&active.State.Health?.Status==='healthy') {
+        if (active&&(active.Image===expected||manifest&&active.ImageManifestDescriptor?.digest===manifest)&&active.State.Running&&active.State.Health?.Status==='healthy') {
           const attached=dataMount(active);
           if (attached.type!==volume.type||attached.source!==volume.source) throw new Error('Datenvolume wurde geändert.');
           // The updater is on the app's Compose network. Check its service name as well as Docker's health.

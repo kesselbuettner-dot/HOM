@@ -7,7 +7,7 @@ const {tmpdir}=require('node:os');
 const {join}=require('node:path');
 const {createHash}=require('node:crypto');
 const {createWorker}=require('../src/web-update-worker');
-const {image,publishedImage}=require('../src/web-update-registry');
+const {image,publishedImage,isPublication}=require('../src/web-update-registry');
 
 const target='sha256:'+'1'.repeat(64),next='sha256:'+'2'.repeat(64),old='sha256:'+'3'.repeat(64);
 const previous=image+'@'+'sha256:'+'4'.repeat(64);
@@ -27,7 +27,7 @@ async function fixture(t) {
     imageInfo:async()=>({Os:'linux',Architecture:'amd64'}),
     dataMount:()=>({type:'volume',source:'hom_test_data'}),
     validate:async()=>{calls.push('validate');return previous;},
-    pull:async (digest,expected)=>{assert.equal(digest,target);assert.equal(expected,next);calls.push('pull');},
+    pull:async (digest,expected)=>{assert.equal(digest,target);assert.equal(expected,next);calls.push('pull');return next;},
     stop:async container=>{assert.equal(container,id);calls.push('stop');active.State.Running=false;},
     backup:async container=>{assert.equal(container,id);assert.equal(active.State.Running,false);calls.push('backup');return 'daten-test.tar';},
     deploy:async ref=>{calls.push(ref);active={Id:'6'.repeat(64),Image:ref===previous?old:next,State:{Running:true}};},
@@ -41,7 +41,7 @@ test('Update lädt das unveränderliche Image vor dem Stopp, sichert Daten und b
   const {options,calls,docker}=await fixture(t);
   let unblock;
   const pull=docker.pull;
-  docker.pull=async(...args)=>{await pull(...args);await new Promise(resolve=>{unblock=resolve;});};
+  docker.pull=async(...args)=>{const id=await pull(...args);await new Promise(resolve=>{unblock=resolve;});return id;};
   const worker=await createWorker(options);
   assert.deepEqual(await worker.status(),{configured:true,operation:null,available:true,target});
   await assert.rejects(worker.install(old),{status:409});
@@ -118,8 +118,17 @@ test('Registry wählt Linux amd64 aus dem Index und prüft das Manifest gegen se
     return new Response(response);
   };
   const linux={Os:'linux',Architecture:'amd64'};
-  assert.deepEqual(await publishedImage(linux,fetch),{manifest:manifestDigest,id:next});
+  assert.deepEqual(await publishedImage(linux,fetch),{manifest:manifestDigest,id:next,index:sha(index)});
   response+=' ';
   await assert.rejects(publishedImage(linux,fetch),/Prüfsumme/);
   await assert.rejects(publishedImage({...linux,Architecture:'s390x'},fetch),/NAS-Plattform/);
+});
+
+test('Image-Abgleich unterstützt klassischen Docker-Speicher und den Containerd-Manifest-Digest',()=>{
+  const publication={manifest:target,id:next,index:old};
+  assert.equal(isPublication({Image:next},publication),true);
+  assert.equal(isPublication({Image:target},publication),true);
+  assert.equal(isPublication({Image:old},publication),true);
+  assert.equal(isPublication({Image:old,ImageManifestDescriptor:{digest:target}},publication),true);
+  assert.equal(isPublication({Image:old,ImageManifestDescriptor:{digest:previous}},publication),false);
 });

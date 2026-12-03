@@ -5,7 +5,7 @@ const {randomUUID}=require('node:crypto');
 const fs=require('node:fs/promises');
 const {join,dirname}=require('node:path');
 const {socketPath,digest,error}=require('./web-update');
-const {publishedImage,image}=require('./web-update-registry');
+const {publishedImage,image,isPublication}=require('./web-update-registry');
 const {createDocker,root}=require('./web-update-docker');
 
 const busyPhases=['downloading','restarting','restoring'];
@@ -41,7 +41,7 @@ async function createWorker({docker=createDocker(),registry=publishedImage,state
       if (!active?.State.Running) throw error('Der laufende HOM-App-Container wurde nicht gefunden.',503);
       const platform=await docker.imageInfo(active.Image);
       const target=await registry(platform);
-      const value={active,target,available:target.id!==active.Image};
+      const value={active,target,available:!isPublication(active,target)};
       cached={expires:Date.now()+15000,value};
       return value;
     })().finally(()=>{checking=null;});
@@ -65,7 +65,7 @@ async function createWorker({docker=createDocker(),registry=publishedImage,state
       if (active?.Image===state.previousId) {
         if (!active.State.Running) await docker.start(active.Id);
       } else {
-        if (active&&active.Image!==state.targetId) throw new Error('Das Docker-Projekt wurde anderweitig geändert.');
+        if (active&&active.Image!==state.targetId&&active.ImageManifestDescriptor?.digest!==state.target) throw new Error('Das Docker-Projekt wurde anderweitig geändert.');
         await docker.deploy(state.previous,state.volume);
       }
       await docker.waitHealthy(state.previousId,state.volume);
@@ -77,11 +77,11 @@ async function createWorker({docker=createDocker(),registry=publishedImage,state
 
   async function run(current) {
     try {
-      await docker.pull(state.target,state.targetId);
+      const targetId=await docker.pull(state.target,state.targetId);
       const live=await docker.app();
       if (live?.Id!==current.Id||!live.State.Running) throw error('Der laufende HOM-Container hat sich geändert. Prüft erneut auf Updates.',409);
       const previous=await docker.validate(live,state.target);
-      await save({phase:'restarting',previous,previousId:live.Image,volume:docker.dataMount(live)});
+      await save({phase:'restarting',previous,previousId:live.Image,targetId,volume:docker.dataMount(live)});
       await docker.stop(live.Id);
       const backup=await docker.backup(live.Id,state.id);
       await save({backup});
@@ -89,7 +89,7 @@ async function createWorker({docker=createDocker(),registry=publishedImage,state
       if (stopped?.Id!==live.Id||stopped.State.Running)
         throw error('Der Container wurde während der Datensicherung anderweitig geändert.',409);
       await docker.deploy(image+'@'+state.target,state.volume);
-      await docker.waitHealthy(state.targetId,state.volume);
+      await docker.waitHealthy(state.targetId,state.volume,state.target);
       await save({phase:'done',error:null});
     } catch (err) {
       if (state.phase==='restarting')
@@ -125,8 +125,8 @@ async function createWorker({docker=createDocker(),registry=publishedImage,state
     if (state.phase==='restarting') {
       try {
         const active=await docker.app();
-        if (active?.Image===state.targetId) {
-          await docker.waitHealthy(state.targetId,state.volume);
+        if (active&&(active.Image===state.targetId||active.ImageManifestDescriptor?.digest===state.target)) {
+          await docker.waitHealthy(state.targetId,state.volume,state.target);
           await save({phase:'done',error:null});
           return;
         }

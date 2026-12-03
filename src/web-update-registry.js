@@ -49,6 +49,7 @@ async function publishedImage(platform,send=fetch) {
     };
     let {id,data}=await manifest('latest');
     const indexed=Array.isArray(data.manifests);
+    const index=indexed?id:null;
     if (indexed) {
       const matches=data.manifests.filter(item=>item.platform?.os===platform.Os&&
         item.platform?.architecture===platform.Architecture&&
@@ -67,11 +68,16 @@ async function publishedImage(platform,send=fetch) {
           platform.Variant&&config.variant&&platform.Variant!==config.variant)
         throw error('Das veröffentlichte Image passt nicht zur NAS-Plattform.',502);
     }
-    return {manifest:id,id:data.config.digest};
+    return {manifest:id,id:data.config.digest,index};
   } catch (err) {
     if (err.status) throw err;
     throw error('Die veröffentlichte HOM-Version konnte nicht geprüft werden.',502);
   }
 }
 
-module.exports={image,publishedImage};
+function isPublication(active,target) {
+  const descriptor=active.ImageManifestDescriptor?.digest;
+  return descriptor?descriptor===target.manifest:[target.id,target.manifest,target.index].includes(active.Image);
+}
+
+module.exports={image,publishedImage,isPublication};
