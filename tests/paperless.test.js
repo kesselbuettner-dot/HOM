@@ -22,6 +22,29 @@ test('Aufräumvorschau gruppiert Original-Prüfsummen und bevorzugt HOM-Verknüp
   assert.deepEqual(groups[0].documents.map(d=>d.id),[2,1]);
   assert(!JSON.stringify(groups).includes('aaaaaaaa'));
 });
+test('Papierkorb verlangt Freigabe und verschiebt nur aktuell bestätigte Kopien',async()=>{
+  const modified='2026-12-04T10:00:00Z';
+  const trash=[];
+  let different=false;
+  const send=async(url,options)=>{
+    const id=Number(url.pathname.split('/').at(-2));
+    if(options.method==='DELETE'){trash.push(id);return new Response(null,{status:204});}
+    return Response.json({id,modified,tags:[99,30],root_document:null,
+      versions:[{id,is_root:true,checksum:(different&&id===2?'b':'a').repeat(32)}]});
+  };
+  const config={...cfg,HOM_POST_TAG_ID:'30'};
+  const input={confirm:'paperless-trash',groups:[{keep_id:1,documents:[{id:1,modified},{id:2,modified}]}]};
+  await assert.rejects(createClient(config,send).trashDuplicates(input,()=>false),{status:403});
+  const client=createClient({...config,HOM_PAPERLESS_DUPLICATE_TRASH:'1'},send);
+  await assert.rejects(client.trashDuplicates({...input,confirm:null},()=>false),{status:400});
+  await assert.rejects(client.trashDuplicates(input,id=>id===2),{status:409});
+  different=true;
+  await assert.rejects(client.trashDuplicates(input,()=>false),{status:409});
+  assert.deepEqual(trash,[]);
+  different=false;
+  assert.deepEqual(await client.trashDuplicates(input,()=>false),{moved:[2],unconfirmed:null,not_attempted:0});
+  assert.deepEqual(trash,[2]);
+});
 let revoked=false,protectedAllowed=false;
 let hits=[];
 const mock=async (url,options)=>{

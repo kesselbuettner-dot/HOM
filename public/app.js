@@ -491,14 +491,71 @@ async function renderDocumentCleanup(){
     '<section class="card" id="duplicatePreview" role="status">Paperless wird nach exakten Duplikaten durchsucht …</section>';
   const target=$('duplicatePreview');
   try{
-    const {groups}=await api('/api/paperless/duplicate-preview');
+    const {groups,trash_enabled}=await api('/api/paperless/duplicate-preview');
     if(!target.isConnected)return;
     target.innerHTML=groups.length?'<h2>'+groups.length+' Duplikatgruppen</h2>'+groups.map((group,index)=>
       '<details><summary>Gruppe '+(index+1)+' · '+group.documents.length+' Dokumente</summary><p>Behalten: '+E(group.reason)+'</p><ul>'+
-      group.documents.map(doc=>'<li><a href="'+E(doc.url)+'" target="_blank" rel="noopener noreferrer">'+E(doc.title)+
+      group.documents.map(doc=>'<li><label><input type="radio" name="keep-'+index+'" value="'+doc.id+'" '+
+        (doc.id===group.keep_id?'checked':'')+'> Behalten</label> <a href="'+E(doc.url)+'" target="_blank" rel="noopener noreferrer">'+E(doc.title)+
         '</a> · #'+doc.id+(doc.created?' · '+E(dateDE(doc.created)):'')+
         (doc.id===group.keep_id?' <strong>— Vorschlag: behalten</strong>':'')+'</li>').join('')+'</ul></details>'
     ).join(''):'<p>Keine exakten Duplikatgruppen im freigegebenen Archiv gefunden.</p>';
+    if(!groups.length)return;
+    const choices=target.querySelectorAll('details');
+    choices.forEach((group,index)=>{
+      group.insertAdjacentHTML('beforeend','<label><input type="checkbox" data-stage="'+index+'"> Andere Fassungen vormerken</label>');
+    });
+    target.insertAdjacentHTML('beforeend','<section><h2>Vormerkliste</h2><ul data-staged-list></ul>'+
+      '<p data-cleanup-status role="status">'+(trash_enabled?'':'Papierkorb-Freigabe ist auf dem Server nicht eingerichtet.')+'</p>'+
+      '<button class="btn secondary" type="button" data-review-trash disabled>Vormerkliste prüfen</button>'+
+      '<dialog data-trash-dialog><div class="card"><h2>Papierkorb bestätigen</h2><p>Diese Kopien werden in den Paperless-Papierkorb verschoben.</p>'+
+      '<ul data-confirm-list></ul><button class="btn secondary" type="button" data-cancel-trash>Zurück</button> '+
+      '<button class="btn danger" type="button" data-confirm-trash>In den Papierkorb verschieben</button></div></dialog></section>');
+    const dialog=target.querySelector('[data-trash-dialog]');
+    const review=target.querySelector('[data-review-trash]');
+    const status=target.querySelector('[data-cleanup-status]');
+    const confirm=target.querySelector('[data-confirm-trash]');
+    let planned=[],busy=false;
+    function updateList(){
+      planned=groups.flatMap((group,index)=>{
+        const detail=choices[index];
+        if(!detail.querySelector('[data-stage]').checked)return [];
+        return [{keep_id:Number(detail.querySelector('input[type=radio]:checked').value),documents:group.documents}];
+      });
+      target.querySelector('[data-staged-list]').innerHTML=planned.length?listItems():'<li>Keine Kopien vorgemerkt.</li>';
+      review.disabled=!planned.length||busy;
+    }
+    function listItems(){
+      return planned.flatMap(group=>group.documents.filter(doc=>doc.id!==group.keep_id)
+        .map(doc=>'<li>'+E(doc.title)+' (#'+doc.id+') · #'+group.keep_id+' bleibt</li>')).join('');
+    }
+    target.addEventListener('change',updateList);
+    review.addEventListener('click',()=>{
+      target.querySelector('[data-confirm-list]').innerHTML=listItems();
+      confirm.disabled=!trash_enabled||busy;
+      dialog.showModal();
+    });
+    target.querySelector('[data-cancel-trash]').addEventListener('click',()=>dialog.close());
+    confirm.addEventListener('click',async()=>{
+      if(busy||!trash_enabled||!dialog.open)return;
+      busy=true;
+      confirm.disabled=true;
+      dialog.close();
+      target.querySelectorAll('input').forEach(input=>input.disabled=true);
+      updateList();
+      status.textContent='Paperless prüft die Auswahl und verschiebt die bestätigten Kopien …';
+      try{
+        const result=await api('/api/paperless/duplicate-trash',{method:'POST',body:JSON.stringify({
+          confirm:'paperless-trash',groups:planned.map(group=>({keep_id:group.keep_id,
+            documents:group.documents.map(({id,modified})=>({id,modified}))}))})});
+        status.textContent=result.moved.length+' verschoben.'+
+          (result.unconfirmed?' Für #'+result.unconfirmed+' fehlt die Bestätigung. Nicht versucht: '+result.not_attempted+'.':'')+
+          ' Öffne die Vorschau erneut, um den aktuellen Stand zu laden.';
+      }catch(err){
+        status.textContent=err.message+' Öffne die Vorschau erneut, bevor du es wieder versuchst.';
+      }
+    });
+    updateList();
   }catch(err){
     if(target.isConnected)target.textContent=err.message;
   }

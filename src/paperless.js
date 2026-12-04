@@ -29,6 +29,7 @@ function createClient(config=process.env,send=globalThis.fetch){
   const categories=ids(config.HOM_PAPERLESS_CATEGORY_TAG_IDS);
   const workflowTag=ids(config.HOM_POST_TAG_ID);
   const readableWorkflow=config.HOM_POST_SCOPE==='readable';
+  const duplicateTrashEnabled=config.HOM_PAPERLESS_DUPLICATE_TRASH==='1';
   const invoiceType=ids(config.HOM_POST_INVOICE_TYPE_ID);
   const invoiceTags=ids(config.HOM_POST_INVOICE_TAG_IDS);
   const writeInvoiceMetadata=config.HOM_POST_WRITE_INVOICE_METADATA==='1'&&invoiceType.length===1&&invoiceTags.length>0;
@@ -67,13 +68,14 @@ function createClient(config=process.env,send=globalThis.fetch){
     if(params)for(const [k,v] of Object.entries(params))url.searchParams.set(k,String(v));
     return url;
   }
-  async function request(path,params,patch){
+  async function request(path,params,patch,method=patch?'PATCH':'GET'){
     requireReady();
     let resp;
     try{
       resp=await send(pathUrl(path,params),{
         headers:{Authorization:'Token '+token,Accept:'application/json',...(patch?{'Content-Type':'application/json'}:{})},
-        ...(patch?{method:'PATCH',body:JSON.stringify(patch)}:{}),
+        ...(method==='GET'?{}:{method}),
+        ...(patch?{body:JSON.stringify(patch)}:{}),
         redirect:'error',signal:AbortSignal.timeout(8000)
       });
     }catch{throw error('Paperless ist zurzeit nicht erreichbar.',502);}
@@ -223,25 +225,30 @@ function createClient(config=process.env,send=globalThis.fetch){
     const documentId=positiveId(id);
     return workflowDetails(await json('/api/documents/'+documentId+'/'),documentId);
   }
+  function originalChecksum(doc){
+    const version=doc.versions?.[0];
+    const checksum=String(version?.checksum||'').toLowerCase();
+    return workflowAllowed(doc)&&doc.root_document===null&&doc.versions?.length===1&&
+      version?.is_root===true&&Number(version.id)===Number(doc.id)&&/^([a-f0-9]{32}|[a-f0-9]{64})$/.test(checksum)
+      ?checksum:null;
+  }
   async function duplicatePreview(hasHomLink=()=>false){
     if(!workflowScope())throw error('Paperless-Posteingang noch nicht eingerichtet.',503);
     const groups=new Map();
     const seen=new Set();
-    const fields='id,title,created,tags,correspondent,document_type,custom_fields,notes,root_document,versions';
+    const fields='id,title,created,modified,tags,correspondent,document_type,custom_fields,notes,root_document,versions';
     for await(const doc of pages('/api/documents/',{fields,has_duplicates:true,
       ...(readableWorkflow?{}:{tags__id__all:[release[0],workflowTag[0]].join(',')})})){
-      const version=doc.versions?.[0];
-      const checksum=String(version?.checksum||'').toLowerCase();
+      const checksum=originalChecksum(doc);
       const id=Number(doc.id);
-      if(!workflowAllowed(doc)||doc.root_document!==null||doc.versions?.length!==1||
-        version?.is_root!==true||Number(version.id)!==id||!/^([a-f0-9]{32}|[a-f0-9]{64})$/.test(checksum)||seen.has(id))continue;
+      if(!checksum||seen.has(id))continue;
       seen.add(id);
       const tags=Array.isArray(doc.tags)?doc.tags.length:0;
       const notes=Array.isArray(doc.notes)?doc.notes.length:0;
       const custom=Array.isArray(doc.custom_fields)?doc.custom_fields.length:0;
       const linked=Boolean(hasHomLink(id));
       const metadata=tags+custom+Number(doc.correspondent!=null)+Number(doc.document_type!=null);
-      const item={...publicDocument(doc),url:new URL('/documents/'+id+'/details',browserBase||base).href,linked,notes,metadata};
+      const item={...publicDocument(doc),modified:String(doc.modified||''),url:new URL('/documents/'+id+'/details',browserBase||base).href,linked,notes,metadata};
       const group=groups.get(checksum)||[];
       group.push(item);
       groups.set(checksum,group);
@@ -254,6 +261,60 @@ function createClient(config=process.env,send=globalThis.fetch){
           'Mehr gepflegte Paperless-Metadaten':'Gleichstand: zuerst in Paperless erfasste ID';
       return {keep_id:best.id,reason,documents:items};
     });
+  }
+  let trashInProgress=false;
+  async function trashDuplicates(input,hasHomLink){
+    if(!duplicateTrashEnabled)throw error('Papierkorb-Freigabe ist auf dem Server nicht eingerichtet.',403);
+    if(input?.confirm!=='paperless-trash'||!Array.isArray(input.groups)||!input.groups.length||input.groups.length>20)
+      throw error('Die Papierkorb-Auswahl muss separat bestätigt werden.');
+    if(trashInProgress)throw error('Eine Papierkorb-Aktion läuft bereits.',409);
+    const seen=new Set(), plan=[];
+    for(const group of input.groups){
+      if(!Array.isArray(group?.documents)||group.documents.length<2||group.documents.length>50)
+        throw error('Ungültige Duplikatgruppe.');
+      const keep=positiveId(group.keep_id);
+      const documents=group.documents.map(doc=>{
+        const id=positiveId(doc?.id);
+        if(seen.has(id)||typeof doc.modified!=='string'||!Number.isFinite(Date.parse(doc.modified)))
+          throw error('Ungültiger Stand der Duplikatgruppe. Vorschau neu laden.');
+        seen.add(id);
+        return {id,modified:doc.modified};
+      });
+      if(!documents.some(doc=>doc.id===keep)||seen.size>100)throw error('Ungültige Behalten-Auswahl oder zu viele Dokumente.');
+      plan.push({keep,documents});
+    }
+    trashInProgress=true;
+    try{
+      async function validate(entry){
+        const doc=await json('/api/documents/'+entry.id+'/',{fields:'id,modified,tags,root_document,versions'});
+        const checksum=originalChecksum(doc);
+        if(Number(doc.id)!==entry.id||doc.modified!==entry.modified||!checksum)
+          throw error('Paperless-Dokumente haben sich geändert. Vorschau neu laden.',409);
+        return checksum;
+      }
+      async function check(keep,candidate){
+        if(hasHomLink(candidate.id))throw error('Eine vorgemerkte Kopie ist in HOM verknüpft.',409);
+        const [kept,copy]=await Promise.all([validate(keep),validate(candidate)]);
+        if(kept!==copy||hasHomLink(candidate.id))throw error('Die Kopie erfüllt die Papierkorb-Bedingungen nicht mehr.',409);
+      }
+      const operations=plan.flatMap(group=>{
+        const keep=group.documents.find(doc=>doc.id===group.keep);
+        return group.documents.filter(doc=>doc.id!==group.keep).map(candidate=>({keep,candidate}));
+      });
+      for(const {keep,candidate} of operations)await check(keep,candidate);
+      const moved=[];
+      for(const {keep,candidate} of operations){
+        try{
+          await check(keep,candidate);
+          const response=await request('/api/documents/'+candidate.id+'/',undefined,undefined,'DELETE');
+          if(response.status!==204)throw error('Paperless hat die Verschiebung nicht bestätigt.',502);
+          moved.push(candidate.id);
+        }catch{
+          return {moved,unconfirmed:candidate.id,not_attempted:operations.length-moved.length-1};
+        }
+      }
+      return {moved,unconfirmed:null,not_attempted:0};
+    }finally{trashInProgress=false;}
   }
   async function applyInvoiceMetadata(doc,data,stillCurrent,{requireExistingType=false}={}){
     if(!writeTitles) return {...doc,naming_note:'Automatische Titeländerung ist deaktiviert.'};
@@ -318,6 +379,6 @@ function createClient(config=process.env,send=globalThis.fetch){
       return {...doc,metadata_error:true,naming_note:'Paperless konnte die Titeländerung nicht bestätigen ('+err.message+')'};
     }
   }
-  return {status,fingerprint,search,document,preview,privateProbe,workflowScope,workflowPage,workflowDocument,workflowPreview,duplicatePreview,memberDocumentIds,readableWorkflow,applyInvoiceMetadata,applyDocumentTitle};
+  return {status,fingerprint,search,document,preview,privateProbe,workflowScope,workflowPage,workflowDocument,workflowPreview,duplicatePreview,duplicateTrashEnabled,trashDuplicates,memberDocumentIds,readableWorkflow,applyInvoiceMetadata,applyDocumentTitle};
 }
 module.exports={createClient,positiveId,PRIVATE_HOST};

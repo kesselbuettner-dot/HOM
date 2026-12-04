@@ -371,7 +371,15 @@ async function handle(req,res){
        requirePaperlessApproval();
        const scope=paperless.workflowScope();
        const links=new Set(db.prepare('SELECT DISTINCT document_id FROM post_tasks WHERE scope=?').all(scope).map(row=>row.document_id));
-       return send(res,200,{groups:await paperless.duplicatePreview(id=>links.has(id))});
+       return send(res,200,{groups:await paperless.duplicatePreview(id=>links.has(id)),trash_enabled:paperless.duplicateTrashEnabled});
+     }
+     if(req.method==='POST'&&p==='/api/paperless/duplicate-trash'){
+       if(!auth.enabled||user?.role!=='admin')fail('Nur Administratoren dürfen die Papierkorb-Aktion bestätigen.',403);
+       if(!allowedOrigins.has(req.headers.origin)||req.headers['content-type']?.split(';')[0]!=='application/json')
+         fail('Papierkorb-Freigabe nur aus der HOM-Oberfläche möglich.',403);
+       requirePaperlessApproval();
+       const linked=db.prepare('SELECT 1 FROM post_tasks WHERE document_id=? LIMIT 1');
+       return send(res,200,await paperless.trashDuplicates(await parseBody(req),id=>Boolean(linked.get(id))));
      }
      if(req.method==='GET'&&p==='/api/paperless/status')
        return send(res,200,{...paperless.status(),verified:paperlessApproved()});
