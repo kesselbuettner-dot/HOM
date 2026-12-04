@@ -366,6 +366,13 @@ async function handle(req,res){
        }
        fail('Posteingang-Endpunkt nicht gefunden.',404);
      }
+     if(req.method==='GET'&&p==='/api/paperless/duplicate-preview'){
+       if(!auth.enabled||user?.role!=='admin')fail('Nur Administratoren dürfen die Aufräumvorschau öffnen.',403);
+       requirePaperlessApproval();
+       const scope=paperless.workflowScope();
+       const links=new Set(db.prepare('SELECT DISTINCT document_id FROM post_tasks WHERE scope=?').all(scope).map(row=>row.document_id));
+       return send(res,200,{groups:await paperless.duplicatePreview(id=>links.has(id))});
+     }
      if(req.method==='GET'&&p==='/api/paperless/status')
        return send(res,200,{...paperless.status(),verified:paperlessApproved()});
      if(req.method==='GET'&&p==='/api/paperless/documents'){

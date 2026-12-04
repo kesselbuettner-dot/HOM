@@ -223,6 +223,38 @@ function createClient(config=process.env,send=globalThis.fetch){
     const documentId=positiveId(id);
     return workflowDetails(await json('/api/documents/'+documentId+'/'),documentId);
   }
+  async function duplicatePreview(hasHomLink=()=>false){
+    if(!workflowScope())throw error('Paperless-Posteingang noch nicht eingerichtet.',503);
+    const groups=new Map();
+    const seen=new Set();
+    const fields='id,title,created,tags,correspondent,document_type,custom_fields,notes,root_document,versions';
+    for await(const doc of pages('/api/documents/',{fields,has_duplicates:true,
+      ...(readableWorkflow?{}:{tags__id__all:[release[0],workflowTag[0]].join(',')})})){
+      const version=doc.versions?.[0];
+      const checksum=String(version?.checksum||'').toLowerCase();
+      const id=Number(doc.id);
+      if(!workflowAllowed(doc)||doc.root_document!==null||doc.versions?.length!==1||
+        version?.is_root!==true||Number(version.id)!==id||!/^([a-f0-9]{32}|[a-f0-9]{64})$/.test(checksum)||seen.has(id))continue;
+      seen.add(id);
+      const tags=Array.isArray(doc.tags)?doc.tags.length:0;
+      const notes=Array.isArray(doc.notes)?doc.notes.length:0;
+      const custom=Array.isArray(doc.custom_fields)?doc.custom_fields.length:0;
+      const linked=Boolean(hasHomLink(id));
+      const metadata=tags+custom+Number(doc.correspondent!=null)+Number(doc.document_type!=null);
+      const item={...publicDocument(doc),url:new URL('/documents/'+id+'/details',browserBase||base).href,linked,notes,metadata};
+      const group=groups.get(checksum)||[];
+      group.push(item);
+      groups.set(checksum,group);
+    }
+    return [...groups.values()].filter(items=>items.length>1).slice(0,20).map(items=>{
+      items.sort((a,b)=>Number(b.linked)-Number(a.linked)||b.notes-a.notes||b.metadata-a.metadata||a.id-b.id);
+      const [best,second]=items;
+      const reason=best.linked!==second.linked?'In HOM verknüpft':
+        best.notes!==second.notes?'Mehr Paperless-Notizen':best.metadata!==second.metadata?
+          'Mehr gepflegte Paperless-Metadaten':'Gleichstand: zuerst in Paperless erfasste ID';
+      return {keep_id:best.id,reason,documents:items};
+    });
+  }
   async function applyInvoiceMetadata(doc,data,stillCurrent,{requireExistingType=false}={}){
     if(!writeTitles) return {...doc,naming_note:'Automatische Titeländerung ist deaktiviert.'};
     if(!canName(doc)) return {...doc,naming_note:'Paperless-Dokument ist für die Rückschreibung nicht freigegeben.'};
@@ -286,6 +318,6 @@ function createClient(config=process.env,send=globalThis.fetch){
       return {...doc,metadata_error:true,naming_note:'Paperless konnte die Titeländerung nicht bestätigen ('+err.message+')'};
     }
   }
-  return {status,fingerprint,search,document,preview,privateProbe,workflowScope,workflowPage,workflowDocument,workflowPreview,memberDocumentIds,readableWorkflow,applyInvoiceMetadata,applyDocumentTitle};
+  return {status,fingerprint,search,document,preview,privateProbe,workflowScope,workflowPage,workflowDocument,workflowPreview,duplicatePreview,memberDocumentIds,readableWorkflow,applyInvoiceMetadata,applyDocumentTitle};
 }
 module.exports={createClient,positiveId,PRIVATE_HOST};

@@ -24,6 +24,7 @@ function updateHouseShell(){
   $('accountName').textContent=account?.display_name||'';
   $('navUsers').hidden=!isAdmin();
   $('navSettings').hidden=!isAdmin();
+  $('navDocumentCleanup').hidden=!isAdmin();
   $('navPost').hidden=!isAdmin();
   $('navMyTasks').hidden=account?.role!=='user';
   refreshPostBadge();
@@ -483,10 +484,31 @@ async function submitOwnPassword(form){
   form.reset();notify('Passwort geändert. Andere Sitzungen dieses Benutzers wurden beendet.');
 }
 
+async function renderDocumentCleanup(){
+  const title='Dokumente aufräumen';
+  $('crumbLabel').textContent=title;
+  root.innerHTML=page(title,'Schreibgeschützte Vorschau für Originaldateien mit gleicher Prüfsumme.')+
+    '<section class="card" id="duplicatePreview" role="status">Paperless wird nach exakten Duplikaten durchsucht …</section>';
+  const target=$('duplicatePreview');
+  try{
+    const {groups}=await api('/api/paperless/duplicate-preview');
+    if(!target.isConnected)return;
+    target.innerHTML=groups.length?'<h2>'+groups.length+' Duplikatgruppen</h2>'+groups.map((group,index)=>
+      '<details><summary>Gruppe '+(index+1)+' · '+group.documents.length+' Dokumente</summary><p>Behalten: '+E(group.reason)+'</p><ul>'+
+      group.documents.map(doc=>'<li><a href="'+E(doc.url)+'" target="_blank" rel="noopener noreferrer">'+E(doc.title)+
+        '</a> · #'+doc.id+(doc.created?' · '+E(dateDE(doc.created)):'')+
+        (doc.id===group.keep_id?' <strong>— Vorschlag: behalten</strong>':'')+'</li>').join('')+'</ul></details>'
+    ).join(''):'<p>Keine exakten Duplikatgruppen im freigegebenen Archiv gefunden.</p>';
+  }catch(err){
+    if(target.isConnected)target.textContent=err.message;
+  }
+}
+
 function render(){
   if(view!=='settings'){clearTimeout(webUpdateTimer);++webUpdateRequest;}
   if(view==='post'){renderPost();return;}
   closePost();
+  if(view==='documentCleanup'&&isAdmin()){renderDocumentCleanup();return;}
   if(view==='myTasks'&&account?.role==='user'){renderMemberTasks();return;}
   if(view==='ki'&&isAdmin()){renderKiQueue();return;}
   root.innerHTML=({dashboard,households,meters,tariffs,invoices,payments,report:reportPage,forecast:forecastPage,backup:backupPage,users:usersPage,settings:settingsPage,profile:profilePage}[view]||dashboard)();

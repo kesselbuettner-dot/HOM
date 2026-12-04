@@ -5,6 +5,23 @@ const cfg={HOM_PAPERLESS_URL:'http://paperless:8000',HOM_PAPERLESS_TOKEN:'nur-te
   HOM_PAPERLESS_RELEASE_TAG_ID:'99',HOM_PAPERLESS_CATEGORY_TAG_IDS:'3,4,5'};
 const normal={id:12,title:'Gasrechnung',created:'2026-08-03',tags:[99,3],content:'Interner OCR-Geheimtext'};
 const denied={id:13,title:'Lohnabrechnung Privat',tags:[200,3],content:'Geheim'};
+test('Aufräumvorschau gruppiert Original-Prüfsummen und bevorzugt HOM-Verknüpfungen',async()=>{
+  const doc=(id,hash,tags=[99,30],notes=[])=>({id,title:'Dokument '+id,tags,notes,root_document:null,
+    versions:[{id,is_root:true,checksum:hash.repeat(32)}]});
+  const multi=doc(6,'a');multi.versions.push({id:9,checksum:'b'.repeat(32)});
+  const client=createClient({...cfg,HOM_POST_TAG_ID:'30'},async(url,options)=>{
+    assert.equal(options.method,undefined);
+    assert.equal(url.searchParams.get('has_duplicates'),'true');
+    const first=url.searchParams.get('page')==='1';
+    return Response.json({next:first?'next':null,results:first?[doc(1,'a',[99,30],['Notiz']),doc(3,'b')]:
+      [doc(2,'a'),doc(4,'a',[30]),doc(5,'c'),multi]});
+  });
+  const groups=await client.duplicatePreview(id=>id===2);
+  assert.equal(groups.length,1);
+  assert.equal(groups[0].keep_id,2);
+  assert.deepEqual(groups[0].documents.map(d=>d.id),[2,1]);
+  assert(!JSON.stringify(groups).includes('aaaaaaaa'));
+});
 let revoked=false,protectedAllowed=false;
 let hits=[];
 const mock=async (url,options)=>{
