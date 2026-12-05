@@ -5,6 +5,7 @@ const {createGarlic,analyzeDocument,isoDate,types,kinds,defaultPrompts}=require(
 const {positiveId}=require('./paperless');
 const {parseDraft}=require('./post-correspondence');
 const {createRules}=require('./post-rules');
+const {invoiceQr}=require('./payment-qr');
 
 const statuses=['open','progress','waiting','done'];
 const priorities=['low','normal','high'];
@@ -605,7 +606,9 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
       const stored=db.prepare('SELECT details FROM post_tasks WHERE id=?').get(task.id);
       task.ai={state:job.state,gmail:job.gmail,error:job.error,attempts:job.attempts,draft_revision:hash(stored.details)};
     }
-    return {...doc,url:raw.url,tasks,review_control:managed(row.id)?{
+    const paymentQr=fresh&&!row.review_pending&&(!managed(row.id)||tasks.some(task=>task.kind==='pay'&&task.status!=='done'))
+      ?await invoiceQr(doc,raw.content):null;
+    return {...doc,url:raw.url,tasks,payment_qr:paymentQr,review_control:managed(row.id)?{
       pending:Boolean(row.review_pending)||!decision, stale:!fresh,
       decision:decision?{choice:decision.choice,actor:decision.actor,at:decision.at,stale:!fresh||decision.modified!==raw.modified||Boolean(row.review_pending),
         metadata:decision.metadata,metadata_note:decision.metadata_note}:null,

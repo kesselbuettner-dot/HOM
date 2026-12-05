@@ -414,6 +414,11 @@ function postDetail(doc){
       (info.section_deadlines?.length?'<h3>Fristen aus der Abschnittsprüfung</h3><ul>'+
         info.section_deadlines.map(item=>'<li>'+E(dateDE(item.due))+' · '+E(item.description)+'</li>').join('')+'</ul>':'')+
       '<dl class="post-fields">'+fields.filter(([,value])=>value).map(([label,value])=>'<dt>'+E(label)+'</dt><dd>'+E(value)+'</dd>').join('')+'</dl>'+
+      (doc.payment_qr?'<details class="post-details"><summary>QR-Code fürs Onlinebanking</summary>'+
+        '<p>Vor der Freigabe in der Banking-App mit der Originalrechnung vergleichen.</p>'+
+        '<img width="224" height="224" src="'+E(doc.payment_qr.image)+'" alt="SEPA-Überweisungsdaten als QR-Code">'+
+        '<p>'+E(doc.payment_qr.recipient)+' · '+E(doc.payment_qr.iban)+' · '+E(doc.payment_qr.amount)+' EUR</p>'+
+        '<p>Verwendungszweck: '+E(doc.payment_qr.reference||'Bitte der Originalrechnung entnehmen.')+'</p></details>':'')+
       '<div class="post-actions">'+(doc.review!=='running'?postButton('Erneut prüfen','retry'):'')+
       (!doc.review_control&&doc.review==='passed'&&info.type?postButton('Paperless-Titel aktualisieren','rename'):'')+
       (changeable&&!doc.review_control&&!postBatch&&doc.review!=='passed'?postButton('Prüfung bestätigen','approve'):'')+
