@@ -210,7 +210,7 @@ test('Neue Scans zuerst, Paperless-Metadaten und Zahlungsaufgabe bei erneutem Ab
 test('HOM-Dokumentenworkflow über HTTP mit Paperless und Garlic',async t=>{
   const working=mkdtempSync(join(tmpdir(),'hom-dokumente-'));
   const first={id:12,title:'Scan',created:'2026-12-02',modified:'2026-12-02T13:00:00Z',
-    tags:[99,81,3],correspondent:null,document_type:null,original_file_name:'scan.pdf',content:text};
+    tags:[99,81,3],correspondent:null,document_type:null,original_file_name:'scan.pdf',content:text+'\nIBAN: DE89 3704 0044 0532 0130 00\nVerwendungszweck: R-100'};
   const privateDoc={...first,id:13,title:'Vertraulich',tags:[99,81]};
   const info={...first,id:14,title:'Mitteilung',content:'Der Lesesaal öffnet wieder ab Montag. Die Mitteilung enthält keinen Auftrag.'};
   const failed={...first,id:11,title:'Netzwerkfehler'};
@@ -325,6 +325,11 @@ test('HOM-Dokumentenworkflow über HTTP mit Paperless und Garlic',async t=>{
   assert.equal(initial.url,'https://paperless.example/documents/12/details');
   assert.equal(initial.payment.amount_cents,124560);
   assert.equal(initial.tasks.length,1);
+  assert.equal(initial.payment_qr.recipient,'Muster GmbH');
+  assert.equal(initial.payment_qr.iban,'DE89370400440532013000');
+  assert.equal(initial.payment_qr.amount,'1245.60');
+  assert.equal(initial.payment_qr.reference,'R-100');
+  assert.match(initial.payment_qr.image,/^data:image\/png;base64,/);
   assert.equal((await update(12,{action:'task',proposal:true,task_type:'submit',title:'Bestätigung nachreichen',
     priority:'high',status:'open',due:'2026-12-18'})).status,200);
   assert.equal(JSON.stringify(initial).includes(quote),false);
@@ -350,6 +355,7 @@ test('HOM-Dokumentenworkflow über HTTP mit Paperless und Garlic',async t=>{
   assert.equal((await update(12,{action:'paid'})).status,200);
   let record=(await call(doc(12))).data;
   assert.ok(record.paid_at);
+  assert.equal(record.payment_qr??null,null);
   assert.equal(record.tasks.find(task=>task.kind==='pay').status,'done');
   assert.equal(record.tasks.find(task=>task.kind==='submit').status,'open');
   assert.equal(record.history.filter(item=>item.event==='payment_confirmed').length,1);
