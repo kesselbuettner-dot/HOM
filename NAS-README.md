@@ -21,6 +21,12 @@ Ohne Anmeldung muss die Antwort `303 See Other` mit `Location: /login` sein.
 
 Bislang verwendet Caddy `tls internal`. Die Verbindung ist damit verschlüsselt, aber Browser vertrauen der lokalen Aussteller-CA nicht automatisch. Der sichere Export des CA-Zertifikats und die Einrichtung unter Windows sind in **[HTTPS-LOGIN.md](HTTPS-LOGIN.md)** beschrieben. Dieses GitHub-Update allein kann die Zertifikatswarnung **nicht** beseitigen. Für eine allgemein vertrauenswürdige Lösung ohne CA-Installation ist später ein öffentliches ACME-Zertifikat über DNS-01 nötig (falls Ihr die Domain kontrolliert). Keine Router-Portfreigabe.
 
+## HOM als App installieren
+
+HOM unter der HTTPS-Adresse des NAS auf dem Handy öffnen. Auf Android in Chrome im Menü **App installieren** oder **Zum Startbildschirm hinzufügen** wählen. Auf dem iPhone in Safari im Teilen-Menü **Zum Home-Bildschirm** wählen und **Als Web-App öffnen** aktivieren, falls diese Option angeboten wird.
+
+Das HOM-Symbol startet die bestehende Web-App mit derselben Anmeldung. HOM benötigt eine Verbindung zum NAS. Für die App-Installation ist keine Änderung an Docker Compose nötig.
+
 ## Dauerhafte Daten und Dateien
 
 - Datenbank und Rechnungen bleiben im persistenten Volume `hom_data`, **nicht in GitHub**.

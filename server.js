@@ -217,7 +217,8 @@ function demo(){
    insert('tariffs',{kind:'strom',provider:'Muster-Energie AG',valid_from:'2026-01-01',unit_price_eur:0.32,base_month_eur:15,note:'Demotarif, nur zur Veranschaulichung'});
  });
 }
-const ct={'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.svg':'image/svg+xml','.png':'image/png','.ico':'image/x-icon'};
+const ct={'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.svg':'image/svg+xml','.png':'image/png','.ico':'image/x-icon','.webmanifest':'application/manifest+json; charset=utf-8'};
+const loginAssets=new Set(['/login.css','/login.js','/manifest.webmanifest','/hom-icon-192.png','/hom-icon-512.png']);
 function serveStatic(url,res){
   const requested=url==='/'?'/index.html':url;
   const p=path.resolve(ROOT,'.'+decodeURIComponent(requested));
@@ -264,7 +265,7 @@ async function handle(req,res){
      }
      if (p==='/login' && req.method==='POST') return await auth.login(db,req,res);
      if (p==='/logout' && req.method==='POST') return auth.logout(db,req,res);
-     if (['/login.css','/login.js'].includes(p) && req.method==='GET') return serveStatic(p,res);
+     if (loginAssets.has(p) && req.method==='GET') return serveStatic(p,res);
      if (!auth.isAuthenticated(db,req)) {
        if(p.startsWith('/api/')) return send(res,401,{error:'Bitte zuerst anmelden.'});
        return auth.redirect(res,'/login');

@@ -11,11 +11,13 @@ process.env.HAUSKOSTEN_DATA=tmp;
 process.env.HOM_PASSWORD_HASH=bcrypt.hashSync('EinStarkesTestpasswort!123',4);
 process.env.HOST='127.0.0.1';
 const {server} = require('../server');
+const {db} = require('../src/db');
 
 test('HOM: Loginseite, API-Schutz, 30-Tage-Cookie, Abmeldung', async (t) => {
   await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
   t.after(async () => {
     await new Promise(resolve => server.close(resolve));
+    db.close();
     rmSync(tmp,{recursive:true,force:true});
   });
   const url='http://127.0.0.1:'+server.address().port;
@@ -29,7 +31,25 @@ test('HOM: Loginseite, API-Schutz, 30-Tage-Cookie, Abmeldung', async (t) => {
 
   const loginPage=await fetch(url+'/login',options);
   assert.equal(loginPage.status,200);
-  assert.match(await loginPage.text(),/30 Tage angemeldet bleiben/);
+  const loginHtml=await loginPage.text();
+  assert.match(loginHtml,/30 Tage angemeldet bleiben/);
+  assert.match(loginHtml,/<link rel="manifest" href="\/manifest\.webmanifest">/);
+
+  const manifestResponse=await fetch(url+'/manifest.webmanifest',options);
+  assert.equal(manifestResponse.status,200);
+  assert.match(manifestResponse.headers.get('content-type'),/^application\/manifest\+json\b/);
+  const manifest=await manifestResponse.json();
+  assert.equal(manifest.display,'standalone');
+  assert.equal(manifest.start_url,'/');
+  assert.deepEqual(manifest.icons.map(icon=>icon.sizes),['192x192','512x512']);
+  for (const icon of manifest.icons) {
+    const response=await fetch(url+icon.src,options);
+    assert.equal(response.status,200);
+    assert.equal(response.headers.get('content-type'),'image/png');
+    const png=Buffer.from(await response.arrayBuffer());
+    assert.equal(png.subarray(0,8).toString('hex'),'89504e470d0a1a0a');
+    assert.equal(png.readUInt32BE(16)+'x'+png.readUInt32BE(20),icon.sizes);
+  }
 
   const login=async (password,remember=false)=>fetch(url+'/login',{
     method:'POST',redirect:'manual',
@@ -48,6 +68,8 @@ test('HOM: Loginseite, API-Schutz, 30-Tage-Cookie, Abmeldung', async (t) => {
   assert.match(setCookie,/SameSite=Strict/);
   assert.match(setCookie,/Max-Age=2592000/);
   const sessionCookie=setCookie.split(';')[0];
+  const home=await fetch(url+'/',{headers:{cookie:sessionCookie}});
+  assert.match(await home.text(),/<link rel="manifest" href="\/manifest\.webmanifest">/);
   const state=await fetch(url+'/api/state',{headers:{cookie:sessionCookie}});
   assert.equal(state.status,200);
   const backup=await fetch(url+'/api/backup');
