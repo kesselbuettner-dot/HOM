@@ -45,6 +45,28 @@ test('Papierkorb verlangt Freigabe und verschiebt nur aktuell bestätigte Kopien
   assert.deepEqual(await client.trashDuplicates(input,()=>false),{moved:[2],unconfirmed:null,not_attempted:0});
   assert.deepEqual(trash,[2]);
 });
+test('Automatische Bereinigung schützt Verknüpfungen, Metadaten und abweichende Originaldateien',async()=>{
+  const modified='2026-12-04T10:00:00Z';
+  const doc=id=>({id,modified,tags:id===4?[99,30,7]:[99,30],notes:[],custom_fields:[],deleted_at:null,
+    archive_serial_number:null,root_document:null,title:'Rechnung-'+id+'_ER',
+    versions:[{id,is_root:true,checksum:'a'.repeat(32)}]});
+  const trash=[];
+  const send=async(url,options)=>{
+    if(url.pathname==='/api/documents/')return Response.json({next:null,results:[1,2,3,4,5].map(doc)});
+    const id=Number(url.pathname.split('/')[3]);
+    if(url.pathname.endsWith('/download/')){
+      assert.equal(url.searchParams.get('original'),'true');
+      return new Response(id===3?'andere Datei':'Originaldatei');
+    }
+    if(options.method==='DELETE'){trash.push(id);return new Response(null,{status:204});}
+    return Response.json(doc(id));
+  };
+  const config={...cfg,HOM_POST_TAG_ID:'30',HOM_PAPERLESS_DUPLICATE_TRASH:'1'};
+  assert.deepEqual(await createClient(config,send).autoTrashDuplicates(()=>false,()=>true),[]);
+  const client=createClient({...config,HOM_PAPERLESS_AUTO_DUPLICATES:'1'},send);
+  assert.deepEqual(await client.autoTrashDuplicates(id=>id===1||id===5,()=>true),[{keep_id:1,copy_id:2}]);
+  assert.deepEqual(trash,[2]);
+});
 let revoked=false,protectedAllowed=false;
 let hits=[];
 const mock=async (url,options)=>{

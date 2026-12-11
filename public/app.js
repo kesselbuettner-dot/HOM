@@ -491,7 +491,7 @@ async function renderDocumentCleanup(){
     '<section class="card" id="duplicatePreview" role="status">Paperless wird nach exakten Duplikaten durchsucht …</section>';
   const target=$('duplicatePreview');
   try{
-    const {groups,trash_enabled}=await api('/api/paperless/duplicate-preview');
+    const {groups,trash_enabled,automatic}=await api('/api/paperless/duplicate-preview');
     if(!target.isConnected)return;
     target.innerHTML=groups.length?'<h2>'+groups.length+' Duplikatgruppen</h2>'+groups.map((group,index)=>
       '<details><summary>Gruppe '+(index+1)+' · '+group.documents.length+' Dokumente</summary><p>Behalten: '+E(group.reason)+'</p><ul>'+
@@ -500,6 +500,7 @@ async function renderDocumentCleanup(){
         '</a> · #'+doc.id+(doc.created?' · '+E(dateDE(doc.created)):'')+
         (doc.id===group.keep_id?' <strong>— Vorschlag: behalten</strong>':'')+'</li>').join('')+'</ul></details>'
     ).join(''):'<p>Keine exakten Duplikatgruppen im freigegebenen Archiv gefunden.</p>';
+    if(automatic)target.insertAdjacentHTML('afterbegin','<p>Automatische Duplikatbereinigung aktiv. Eindeutige Kopien werden stündlich in den Paperless-Papierkorb verschoben.</p>');
     if(!groups.length)return;
     const choices=target.querySelectorAll('details');
     choices.forEach((group,index)=>{

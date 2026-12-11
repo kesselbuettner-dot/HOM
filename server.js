@@ -181,6 +181,18 @@ function requirePaperlessApproval(){
   if(!paperless.status().configured)fail('Paperless nicht vollständig konfiguriert.',503);
   if(!paperlessApproved())fail('Paperless ist noch nicht freigegeben. Admin: Unter Hauseinstellungen zuerst ein bekanntes privates Archivdokument als Negativtest prüfen.',403);
 }
+let duplicateCleanupTimer,duplicateCleanupRunning=false;
+async function runDuplicateCleanup(){
+  if(duplicateCleanupRunning||!paperlessApproved())return;
+  duplicateCleanupRunning=true;
+  try{
+    const linked=db.prepare('SELECT 1 FROM post_tasks WHERE document_id=? LIMIT 1');
+    const moved=await paperless.autoTrashDuplicates(id=>Boolean(linked.get(id)),paperlessApproved,
+      ({keep_id,copy_id})=>console.info('[Paperless-Duplikate] Papierkorb:',copy_id,'Archiv:',keep_id));
+    console.info('[Paperless-Duplikate] Lauf beendet:',moved.length,'verschoben');
+  }catch(e){console.error('[Paperless-Duplikate] Lauf abgebrochen:',e.message);}
+  finally{duplicateCleanupRunning=false;}
+}
 function report(year){if(!Number.isInteger(year)||year<2000||year>2200)fail('Ungültiges Abrechnungsjahr.');return yearReport(year,snapshot());}
 function attachment(invoiceId,attachmentObj){
  if(!attachmentObj)return null;
@@ -372,7 +384,8 @@ async function handle(req,res){
        requirePaperlessApproval();
        const scope=paperless.workflowScope();
        const links=new Set(db.prepare('SELECT DISTINCT document_id FROM post_tasks WHERE scope=?').all(scope).map(row=>row.document_id));
-       return send(res,200,{groups:await paperless.duplicatePreview(id=>links.has(id)),trash_enabled:paperless.duplicateTrashEnabled});
+       return send(res,200,{groups:await paperless.duplicatePreview(id=>links.has(id)),trash_enabled:paperless.duplicateTrashEnabled,
+         automatic:paperless.automaticDuplicateTrash});
      }
      if(req.method==='POST'&&p==='/api/paperless/duplicate-trash'){
        if(!auth.enabled||user?.role!=='admin')fail('Nur Administratoren dürfen die Papierkorb-Aktion bestätigen.',403);
@@ -646,6 +659,15 @@ if(require.main===module){
   server.once('listening',post.start);
   server.once('listening',mailTriage.start);
   server.once('listening',correspondence.start);
+  if(paperless.automaticDuplicateTrash){
+    server.once('listening',()=>{
+      duplicateCleanupTimer=setTimeout(()=>{
+        duplicateCleanupTimer=setInterval(runDuplicateCleanup,60*60*1000).unref();
+        void runDuplicateCleanup();
+      },30000).unref();
+    });
+    server.once('close',()=>clearTimeout(duplicateCleanupTimer));
+  }
   server.once('close',post.stop);
   server.once('close',mailTriage.stop);
   server.once('close',correspondence.stop);

@@ -30,6 +30,7 @@ function createClient(config=process.env,send=globalThis.fetch){
   const workflowTag=ids(config.HOM_POST_TAG_ID);
   const readableWorkflow=config.HOM_POST_SCOPE==='readable';
   const duplicateTrashEnabled=config.HOM_PAPERLESS_DUPLICATE_TRASH==='1';
+  const automaticDuplicateTrash=duplicateTrashEnabled&&config.HOM_PAPERLESS_AUTO_DUPLICATES==='1';
   const invoiceType=ids(config.HOM_POST_INVOICE_TYPE_ID);
   const invoiceTags=ids(config.HOM_POST_INVOICE_TAG_IDS);
   const writeInvoiceMetadata=config.HOM_POST_WRITE_INVOICE_METADATA==='1'&&invoiceType.length===1&&invoiceTags.length>0;
@@ -232,7 +233,7 @@ function createClient(config=process.env,send=globalThis.fetch){
       version?.is_root===true&&Number(version.id)===Number(doc.id)&&/^([a-f0-9]{32}|[a-f0-9]{64})$/.test(checksum)
       ?checksum:null;
   }
-  async function duplicatePreview(hasHomLink=()=>false){
+  async function duplicatePreview(hasHomLink=()=>false,limit=20){
     if(!workflowScope())throw error('Paperless-Posteingang noch nicht eingerichtet.',503);
     const groups=new Map();
     const seen=new Set();
@@ -253,7 +254,7 @@ function createClient(config=process.env,send=globalThis.fetch){
       group.push(item);
       groups.set(checksum,group);
     }
-    return [...groups.values()].filter(items=>items.length>1).slice(0,20).map(items=>{
+    return [...groups.values()].filter(items=>items.length>1).slice(0,limit).map(items=>{
       items.sort((a,b)=>Number(b.linked)-Number(a.linked)||b.notes-a.notes||b.metadata-a.metadata||a.id-b.id);
       const [best,second]=items;
       const reason=best.linked!==second.linked?'In HOM verknüpft':
@@ -263,7 +264,7 @@ function createClient(config=process.env,send=globalThis.fetch){
     });
   }
   let trashInProgress=false;
-  async function trashDuplicates(input,hasHomLink){
+  async function trashDuplicates(input,hasHomLink,verifyCopy){
     if(!duplicateTrashEnabled)throw error('Papierkorb-Freigabe ist auf dem Server nicht eingerichtet.',403);
     if(input?.confirm!=='paperless-trash'||!Array.isArray(input.groups)||!input.groups.length||input.groups.length>20)
       throw error('Die Papierkorb-Auswahl muss separat bestätigt werden.');
@@ -305,6 +306,8 @@ function createClient(config=process.env,send=globalThis.fetch){
       const moved=[];
       for(const {keep,candidate} of operations){
         try{
+          if(verifyCopy&&!await verifyCopy(keep,candidate))
+            return {moved,unconfirmed:null,not_attempted:operations.length-moved.length};
           await check(keep,candidate);
           const response=await request('/api/documents/'+candidate.id+'/',undefined,undefined,'DELETE');
           if(response.status!==204)throw error('Paperless hat die Verschiebung nicht bestätigt.',502);
@@ -315,6 +318,48 @@ function createClient(config=process.env,send=globalThis.fetch){
       }
       return {moved,unconfirmed:null,not_attempted:0};
     }finally{trashInProgress=false;}
+  }
+  async function autoTrashDuplicates(hasHomLink,mayContinue,onMoved=()=>{}){
+    if(!automaticDuplicateTrash||!mayContinue())return [];
+    const groups=await duplicatePreview(hasHomLink,Infinity);
+    const moved=[];
+    async function originalHash(id){
+      const response=await request('/api/documents/'+id+'/download/',{original:true});
+      return crypto.createHash('sha256').update(await limited(response,64*1024*1024)).digest('hex');
+    }
+    function comparison(doc){
+      const title=String(doc.title||'').replace(new RegExp('-'+Number(doc.id)+'(?=_[A-Z]{2}$)'),'');
+      return JSON.stringify([title,doc.created,doc.correspondent,doc.document_type,doc.storage_path,doc.owner,
+        doc.is_shared_by_requester,[...doc.tags].sort((a,b)=>a-b),doc.permissions??null,doc.original_file_name,doc.mime_type]);
+    }
+    async function sameMetadata(keep,copy){
+      const [a,b]=await Promise.all([keep,copy].map(entry=>json('/api/documents/'+entry.id+'/',{full_perms:true})));
+      return a.modified===keep.modified&&b.modified===copy.modified&&a.deleted_at===null&&b.deleted_at===null&&
+        a.user_can_change!==false&&b.user_can_change!==false&&b.is_shared_by_requester!==true&&
+        Array.isArray(a.tags)&&Array.isArray(b.tags)&&Array.isArray(b.notes)&&!b.notes.length&&
+        Array.isArray(b.custom_fields)&&!b.custom_fields.length&&b.archive_serial_number===null&&
+        originalChecksum(a)&&originalChecksum(a)===originalChecksum(b)&&comparison(a)===comparison(b);
+    }
+    for(const group of groups){
+      const keep=group.documents.find(doc=>doc.id===group.keep_id);
+      let keepHash;
+      for(const copy of group.documents){
+        if(moved.length>=20||!mayContinue())return moved;
+        if(copy.id===keep.id||copy.notes||hasHomLink(copy.id)||!await sameMetadata(keep,copy))continue;
+        keepHash??=await originalHash(keep.id);
+        if(keepHash!==await originalHash(copy.id))continue;
+        const result=await trashDuplicates({confirm:'paperless-trash',groups:[{keep_id:keep.id,documents:[keep,copy]}]},hasHomLink,
+          async()=>mayContinue()&&await sameMetadata(keep,copy));
+        if(result.unconfirmed)throw error('Papierkorb-Verschiebung unbestätigt: '+result.unconfirmed+'.',502);
+        if(result.moved.length){
+          await json('/api/documents/'+keep.id+'/');
+          const entry={keep_id:keep.id,copy_id:copy.id};
+          moved.push(entry);
+          onMoved(entry);
+        }
+      }
+    }
+    return moved;
   }
   async function applyInvoiceMetadata(doc,data,stillCurrent,{requireExistingType=false}={}){
     if(!writeTitles) return {...doc,naming_note:'Automatische Titeländerung ist deaktiviert.'};
@@ -379,6 +424,6 @@ function createClient(config=process.env,send=globalThis.fetch){
       return {...doc,metadata_error:true,naming_note:'Paperless konnte die Titeländerung nicht bestätigen ('+err.message+')'};
     }
   }
-  return {status,fingerprint,search,document,preview,privateProbe,workflowScope,workflowPage,workflowDocument,workflowPreview,duplicatePreview,duplicateTrashEnabled,trashDuplicates,memberDocumentIds,readableWorkflow,applyInvoiceMetadata,applyDocumentTitle};
+  return {status,fingerprint,search,document,preview,privateProbe,workflowScope,workflowPage,workflowDocument,workflowPreview,duplicatePreview,duplicateTrashEnabled,automaticDuplicateTrash,autoTrashDuplicates,trashDuplicates,memberDocumentIds,readableWorkflow,applyInvoiceMetadata,applyDocumentTitle};
 }
 module.exports={createClient,positiveId,PRIVATE_HOST};
