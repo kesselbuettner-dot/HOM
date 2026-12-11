@@ -181,17 +181,27 @@ function requirePaperlessApproval(){
   if(!paperless.status().configured)fail('Paperless nicht vollständig konfiguriert.',503);
   if(!paperlessApproved())fail('Paperless ist noch nicht freigegeben. Admin: Unter Hauseinstellungen zuerst ein bekanntes privates Archivdokument als Negativtest prüfen.',403);
 }
-let duplicateCleanupTimer,duplicateCleanupRunning=false;
+const duplicateCleanupKey='paperless_duplicate_cleanup_last';
+let duplicateCleanupTimer,duplicateCleanupCurrent=null;
+let duplicateCleanupLast=null;
+try{duplicateCleanupLast=JSON.parse(readAutomation.get(duplicateCleanupKey)?.value??'null');}catch{}
 async function runDuplicateCleanup(){
-  if(duplicateCleanupRunning||!paperlessApproved())return;
-  duplicateCleanupRunning=true;
+  if(duplicateCleanupCurrent||!paperlessApproved())return;
+  duplicateCleanupCurrent={started_at:new Date().toISOString(),total:null,checked:0,moved:0,skipped:0};
+  let failed=false;
   try{
     const linked=db.prepare('SELECT 1 FROM post_tasks WHERE document_id=? LIMIT 1');
     const moved=await paperless.autoTrashDuplicates(id=>Boolean(linked.get(id)),paperlessApproved,
-      ({keep_id,copy_id})=>console.info('[Paperless-Duplikate] Papierkorb:',copy_id,'Archiv:',keep_id));
+      ({keep_id,copy_id})=>console.info('[Paperless-Duplikate] Papierkorb:',copy_id,'Archiv:',keep_id),
+      progress=>Object.assign(duplicateCleanupCurrent,progress));
     console.info('[Paperless-Duplikate] Lauf beendet:',moved.length,'verschoben');
-  }catch(e){console.error('[Paperless-Duplikate] Lauf abgebrochen:',e.message);}
-  finally{duplicateCleanupRunning=false;}
+  }catch(e){failed=true;console.error('[Paperless-Duplikate] Lauf abgebrochen:',e.message);}
+  finally{
+    duplicateCleanupLast={...duplicateCleanupCurrent,finished_at:new Date().toISOString(),failed};
+    duplicateCleanupCurrent=null;
+    try{writeAutomation.run(duplicateCleanupKey,JSON.stringify(duplicateCleanupLast));}
+    catch(e){console.error('[Paperless-Duplikate] Laufstatus nicht gespeichert:',e.message);}
+  }
 }
 function report(year){if(!Number.isInteger(year)||year<2000||year>2200)fail('Ungültiges Abrechnungsjahr.');return yearReport(year,snapshot());}
 function attachment(invoiceId,attachmentObj){
@@ -378,6 +388,11 @@ async function handle(req,res){
          if (req.method==='PATCH') return send(res,200,await post.change(documentMatch[1],await parseBody(req),user.username));
        }
        fail('Posteingang-Endpunkt nicht gefunden.',404);
+     }
+     if(req.method==='GET'&&p==='/api/paperless/duplicate-progress'){
+       if(!auth.enabled||user?.role!=='admin')fail('Nur Administratoren dürfen den Aufräumfortschritt sehen.',403);
+       return send(res,200,{automatic:paperless.automaticDuplicateTrash,approved:paperlessApproved(),
+         current:duplicateCleanupCurrent,last:duplicateCleanupLast});
      }
      if(req.method==='GET'&&p==='/api/paperless/duplicate-preview'){
        if(!auth.enabled||user?.role!=='admin')fail('Nur Administratoren dürfen die Aufräumvorschau öffnen.',403);

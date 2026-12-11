@@ -319,10 +319,17 @@ function createClient(config=process.env,send=globalThis.fetch){
       return {moved,unconfirmed:null,not_attempted:0};
     }finally{trashInProgress=false;}
   }
-  async function autoTrashDuplicates(hasHomLink,mayContinue,onMoved=()=>{}){
+  async function autoTrashDuplicates(hasHomLink,mayContinue,onMoved=()=>{},onProgress=()=>{}){
     if(!automaticDuplicateTrash||!mayContinue())return [];
     const groups=await duplicatePreview(hasHomLink,Infinity);
     const moved=[];
+    const progress={total:groups.reduce((n,g)=>n+g.documents.length-1,0),checked:0,moved:0,skipped:0};
+    onProgress({...progress});
+    function checked(didMove){
+      progress.checked++;
+      progress[didMove?'moved':'skipped']++;
+      onProgress({...progress});
+    }
     async function originalHash(id){
       const response=await request('/api/documents/'+id+'/download/',{original:true});
       return crypto.createHash('sha256').update(await limited(response,64*1024*1024)).digest('hex');
@@ -345,9 +352,10 @@ function createClient(config=process.env,send=globalThis.fetch){
       let keepHash;
       for(const copy of group.documents){
         if(moved.length>=20||!mayContinue())return moved;
-        if(copy.id===keep.id||copy.notes||hasHomLink(copy.id)||!await sameMetadata(keep,copy))continue;
+        if(copy.id===keep.id)continue;
+        if(copy.notes||hasHomLink(copy.id)||!await sameMetadata(keep,copy)){checked(false);continue;}
         keepHash??=await originalHash(keep.id);
-        if(keepHash!==await originalHash(copy.id))continue;
+        if(keepHash!==await originalHash(copy.id)){checked(false);continue;}
         const result=await trashDuplicates({confirm:'paperless-trash',groups:[{keep_id:keep.id,documents:[keep,copy]}]},hasHomLink,
           async()=>mayContinue()&&await sameMetadata(keep,copy));
         if(result.unconfirmed)throw error('Papierkorb-Verschiebung unbestätigt: '+result.unconfirmed+'.',502);
@@ -357,6 +365,7 @@ function createClient(config=process.env,send=globalThis.fetch){
           moved.push(entry);
           onMoved(entry);
         }
+        checked(result.moved.length>0);
       }
     }
     return moved;

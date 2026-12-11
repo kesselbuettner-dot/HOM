@@ -488,10 +488,13 @@ async function renderDocumentCleanup(){
   const title='Dokumente aufräumen';
   $('crumbLabel').textContent=title;
   root.innerHTML=page(title,'Schreibgeschützte Vorschau für Originaldateien mit gleicher Prüfsumme.')+
+    '<section class="card" id="duplicateProgress" aria-live="polite">Automatikstatus wird geladen …</section>'+
     '<section class="card" id="duplicatePreview" role="status">Paperless wird nach exakten Duplikaten durchsucht …</section>';
   const target=$('duplicatePreview');
+  const progress=$('duplicateProgress');
+  void refreshDuplicateProgress(progress);
   try{
-    const {groups,trash_enabled,automatic}=await api('/api/paperless/duplicate-preview');
+    const {groups,trash_enabled}=await api('/api/paperless/duplicate-preview');
     if(!target.isConnected)return;
     target.innerHTML=groups.length?'<h2>'+groups.length+' Duplikatgruppen</h2>'+groups.map((group,index)=>
       '<details><summary>Gruppe '+(index+1)+' · '+group.documents.length+' Dokumente</summary><p>Behalten: '+E(group.reason)+'</p><ul>'+
@@ -500,7 +503,6 @@ async function renderDocumentCleanup(){
         '</a> · #'+doc.id+(doc.created?' · '+E(dateDE(doc.created)):'')+
         (doc.id===group.keep_id?' <strong>— Vorschlag: behalten</strong>':'')+'</li>').join('')+'</ul></details>'
     ).join(''):'<p>Keine exakten Duplikatgruppen im freigegebenen Archiv gefunden.</p>';
-    if(automatic)target.insertAdjacentHTML('afterbegin','<p>Automatische Duplikatbereinigung aktiv. Eindeutige Kopien werden stündlich in den Paperless-Papierkorb verschoben.</p>');
     if(!groups.length)return;
     const choices=target.querySelectorAll('details');
     choices.forEach((group,index)=>{
@@ -560,6 +562,23 @@ async function renderDocumentCleanup(){
   }catch(err){
     if(target.isConnected)target.textContent=err.message;
   }
+}
+
+async function refreshDuplicateProgress(target){
+  if(!target.isConnected)return;
+  try{
+    const {automatic,approved,current,last}=await api('/api/paperless/duplicate-progress');
+    if(!target.isConnected)return;
+    const counts=run=>E(run.checked+(run.total==null?'':' von '+run.total)+' geprüft · '+run.moved+' verschoben · '+run.skipped+' übersprungen');
+    const status=!automatic?'Automatik aus':!approved?'Wartet auf Paperless-Freigabe':
+      current?(current.total==null?'Sucht Duplikatgruppen …':'Prüft gerade'): 'Automatik aktiv · stündlicher Lauf';
+    const html='<h2>Automatische Duplikatbereinigung</h2><p>'+E(status)+'</p>'+
+      (current&&current.total!=null?'<p>'+counts(current)+'</p>':'')+
+      (last?'<p><strong>Letzter Lauf:</strong> '+E(new Date(last.finished_at).toLocaleString('de-DE'))+
+        (last.failed?' · Abgebrochen':'')+'<br>'+counts(last)+'</p>':'<p>Seit der Einführung dieser Anzeige ist noch kein Lauf erfasst.</p>');
+    if(target.innerHTML!==html)target.innerHTML=html;
+  }catch{if(target.isConnected)target.textContent='Automatikstatus ist zurzeit nicht verfügbar.';}
+  if(target.isConnected)setTimeout(()=>void refreshDuplicateProgress(target),4000);
 }
 
 function render(){
