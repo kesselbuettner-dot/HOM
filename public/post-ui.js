@@ -398,7 +398,8 @@ function postDetail(doc){
   const invoiceEvidence=info.invoice_facts?'<h3>Zahlungsangaben und Fundstellen</h3><dl class="post-fields">'+
     invoiceFacts.map(([label,key])=>{
       const fact=info.invoice_facts[key];
-      const value=fact?.value?(key==='payment_status'?statuses[fact.value]:dateDE(fact.value)):'Nicht belegt';
+      const value=fact?.value?(key==='payment_status'?statuses[fact.value]:dateDE(fact.value)):
+        key==='payment_due'&&fact?.evidence?'Relative Frist':'Nicht belegt';
       return '<dt>'+E(label)+'</dt><dd>'+E(value)+(fact?.evidence?'<p class="tiny muted">'+E(fact.evidence)+'</p>':'')+'</dd>';
     }).join('')+'</dl>':'';
   const history=doc.history.map(entry=>tr([E(postTime(entry.at)),E(entry.actor),E(postEvents[entry.event]||entry.event),

@@ -60,6 +60,27 @@ test('Garlic: OCR-Belege und Form der Analyse werden validiert',()=>{
   assert.equal(validate(skonto,withSkonto).data.invoice_facts.payment_due,null);
 });
 
+test('Garlic: relative Zahlungsfrist bleibt ein Originalzitat ohne Kalenderdatum',()=>{
+  const raw=invoice();
+  const relative='Zahlung innerhalb von 14 Tagen.';
+  const content=text+'\n'+relative;
+  raw.payment.due_evidence=relative;
+  raw.payment_status_evidence=relative;
+  const result=validate(raw,content);
+  assert.equal(result.payment.due,null);
+  const fact=result.data.invoice_facts.payment_due;
+  assert.deepEqual([fact.value,fact.evidence],[null,relative]);
+
+  const debit='Der Betrag wird am 20.12.2026 per Lastschrift eingezogen.';
+  raw.payment=null;
+  raw.payment_status_evidence=debit;
+  raw.no_action_evidence=debit;
+  raw.action_required=false;
+  raw.actions=[];
+  assert.equal(validate(raw,content+'\n'+debit).data.invoice_facts.payment_due,null);
+  assert.equal(validate(raw,content+'\n'+debit).data.invoice_facts.payment_status.value,'direct_debit');
+});
+
 test('Garlic meldet aktiven Auftrag, Abschnitt und wartende Gmail-Prüfung',async()=>{
   const responses=[];
   const garlic=createGarlic({HOM_GARLIC_URL:'http://localhost',HOM_GARLIC_API_KEY:'test'},
