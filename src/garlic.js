@@ -95,8 +95,10 @@ function createGarlic(config=process.env, send=fetch) {
 
   function record(status,tokens,serverRate,error=null) {
     const duration_ms=Date.now()-active.started_at;
+    const requestRate=tokens!==null&&duration_ms>0?tokens*1000/duration_ms:null;
     recent.unshift({...active,status,duration_ms,tokens,error,
-      tokens_per_second:serverRate??(tokens!==null&&duration_ms>0?tokens*1000/duration_ms:null),
+      request_tokens_per_second:requestRate, generation_tokens_per_second:serverRate,
+      tokens_per_second:serverRate??requestRate,
       rate_source:serverRate!==null?'server':'request'});
     if (recent.length>50) recent.pop();
   }

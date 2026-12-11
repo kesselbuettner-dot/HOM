@@ -103,6 +103,9 @@ test('Garlic meldet aktiven Auftrag, Abschnitt und wartende Gmail-Prüfung',asyn
   await mail;
   assert.deepEqual(garlic.activity(),{active:null,waiting:0,next:null});
   assert.equal(garlic.jobs().recent[0].tokens_per_second,24);
+  assert.equal(garlic.jobs().recent[0].generation_tokens_per_second,24);
+  const {request_tokens_per_second,duration_ms}=garlic.jobs().recent[0];
+  assert.equal(request_tokens_per_second,duration_ms>0?120000/duration_ms:null);
   assert.equal(garlic.jobs().recent[0].tokens,120);
 });
 

@@ -109,7 +109,7 @@ function postActivityCard(state){
 }
 const jobStates={running:'Läuft',waiting:'Wartet',retry:'Wiederholung geplant',done:'Abgeschlossen',failed:'Fehlgeschlagen'};
 function postJobTable(jobs){
-  return table(['Auftrag','Fortschritt','Zeit','Token/s'],jobs.map(job=>{
+  return table(['Auftrag','Fortschritt','Gesamtdauer','Token/s · HOM berechnet','Token/s · Garlic-Generierung'],jobs.map(job=>{
     const section=job.section;
     const finished=job.status==='done';
     const percent=section&&(job.status==='running'||finished)
@@ -118,14 +118,16 @@ function postJobTable(jobs){
     const elapsed=job.duration_ms?? (job.started_at?Date.now()-job.started_at:null);
     const seconds=elapsed===null?null:Math.max(0,Math.floor(elapsed/1000));
     const runtime=seconds===null?'–':seconds<60?seconds+' s':Math.floor(seconds/60)+' min '+seconds%60+' s';
-    const rate=job.tokens_per_second==null?'–':number(job.tokens_per_second);
+    const requestRate=job.request_tokens_per_second??(job.rate_source==='request'?job.tokens_per_second:null);
+    const generationRate=job.generation_tokens_per_second??(job.rate_source==='server'?job.tokens_per_second:null);
     return tr([
       '<strong>'+E(job.title||postJobLabel(job.kind))+'</strong><div class="muted tiny">'+
         E((job.kind==='document'?postTypes[job.type]||'Dokumenttyp offen':'Gmail')+' · '+jobStates[job.status])+'</div>'+
         (job.error?'<div class="tiny">'+E(job.error)+'</div>':''),
       (percent===null?'–':percent+' %')+(section?'<div class="muted tiny">Abschnitt '+Number(section.number)+' von '+Number(section.total)+'</div>':''),
       E(job.status==='retry'?postTime(new Date(job.retry_at).toISOString()):runtime),
-      job.rate_source==='request'&&rate!=='–'?'<span title="Durchschnitt über die gesamte Anfrage">'+E(rate)+'</span>':E(rate)
+      requestRate==null?'–':'<span title="Antwort-Tokens geteilt durch die Dauer der gesamten Garlic-Anfrage">'+E(number(requestRate))+'</span>',
+      generationRate==null?'–':E(number(generationRate))
     ]);
   }),'<p class="muted">Keine Aufträge in dieser Ansicht.</p>');
 }
