@@ -71,6 +71,13 @@ test('Garlic: relative Zahlungsfrist bleibt ein Originalzitat ohne Kalenderdatum
   const fact=result.data.invoice_facts.payment_due;
   assert.deepEqual([fact.value,fact.evidence],[null,relative]);
 
+  const missing={...raw,payment:null,payment_status_evidence:null};
+  const inferred=validate(missing,content).data.invoice_facts;
+  assert.deepEqual(inferred.payment_status,{value:'due',evidence:relative});
+  assert.deepEqual(inferred.payment_due,{value:null,evidence:relative});
+  assert.deepEqual(Object.keys(inferred).sort(),['discount_due','invoice_date','payment_due','payment_status']);
+  assert.equal(validate(missing,content+'\nZahlung innerhalb von 30 Tagen.').data.invoice_facts.payment_due,null);
+
   const debit='Der Betrag wird am 20.12.2026 per Lastschrift eingezogen.';
   raw.payment=null;
   raw.payment_status_evidence=debit;
@@ -144,6 +151,56 @@ test('Lange OCR-Texte erreichen Qwen vollständig in überlappenden Abschnitten'
   assert.equal(result.data.cancellation.due,due);
   assert.match(result.issues[0],/abschnittsweise/);
   assert.equal(result.payment,null);
+});
+
+test('Kompakte OCR-Prüfung entfernt wiederholte Fußzeilen und fällt bei unsicherer Antwort zurück',async()=>{
+  const footer='Registergericht Musterstadt, Handelsregister HRB 99999';
+  const content=text+'\n'+(footer+'\n').repeat(220);
+  const requests=[];
+  const garlic={analyze:async(document,prompts,section)=>{
+    requests.push({content:document.content,section});
+    return invoice();
+  }};
+  const result=await analyzeDocument(garlic,{content},{},'2026-12-01');
+  assert.equal(requests.length,1);
+  assert.equal(requests[0].section.compact,true);
+  assert.equal(requests[0].content,text+'\n'+footer+'\n');
+  assert.equal(result.data.invoice_facts.payment_due.value,due);
+  assert.equal(result.payment,null);
+  assert.deepEqual(result.actions,[]);
+
+  requests.length=0;
+  const analyze=garlic.analyze;
+  garlic.analyze=async(document,prompts,section)=>{
+    const raw=await analyze(document,prompts,section);
+    if(section.compact) raw.confidence='low';
+    return raw;
+  };
+  const fallback=await analyzeDocument(garlic,{content},{},'2026-12-01');
+  assert.equal(requests[0].section.compact,true);
+  assert.equal(requests.slice(1).map(({content},i)=>i?content.slice(800):content).join(''),content);
+  assert.match(fallback.issues[0],/abschnittsweise/);
+});
+
+test('Kompakte OCR-Prüfung übernimmt einen belegten Vollausgleich ohne falschen Zahlbetrag',async()=>{
+  const paid='Bereits vollständig bezahlt am 03.12.2026';
+  const content='R-102 | Rechnungsdatum: 02.12.2026 | Gesamt: 49,00 EUR. '+paid+'.\n'+
+    'Registergericht Musterstadt Handelsregister HRB 99999\n'.repeat(220);
+  const raw={...invoice(),sender:'LANG',recipient:null,invoice_number:'R-102',invoice_date:'2026-12-02',
+    invoice_date_evidence:'R-102 | Rechnungsdatum: 02.12.2026',payment_status_evidence:paid,
+    no_action_evidence:'R-102 | ... '+paid,payment_recipient:null,action_required:false,actions:[]};
+  let calls=0;
+  const garlic={analyze:async()=>{calls++;return raw;}};
+  const result=await analyzeDocument(garlic,{content},{},'2026-12-11');
+  assert.equal(calls,1);
+  assert.equal(result.data.invoice_facts.payment_status.value,'paid');
+  assert.equal(result.payment,null);
+  assert.equal(result.data.sender,null);
+
+  calls=0;
+  const disputed=await analyzeDocument(garlic,{content:content+'Es gibt einen offenen Betrag.'},{},'2026-12-11');
+  assert.ok(calls>1);
+  assert.match(disputed.issues[0],/abschnittsweise/);
 });
 
 test('Neue Scans zuerst, Paperless-Metadaten und Zahlungsaufgabe bei erneutem Abgleich eindeutig',async t=>{

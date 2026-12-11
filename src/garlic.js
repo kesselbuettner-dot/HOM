@@ -116,7 +116,8 @@ function createGarlic(config=process.env, send=fetch) {
       'Verwende repair für eine konkrete Störung, einen dokumentierten Defekt oder eine empfohlene Reparatur, wenn eine Anfrage sinnvoll ist. Verwende cancel nur für einen konkret im Dokument beschriebenen Kündigungsvorgang.',
       'Rechnung: eigenes Zitat je Rechnungsdatum, Skontofrist und Zahlungsstatus. Bei bezahlt/Lastschrift payment null und Originalzitat in no_action_evidence. Sonst ungekürzten Endbetrag in evidence und reguläres Zahlungsziel in due_evidence belegen. Zahlungsempfänger wörtlich. pay erfordert payment. Keine IBAN.',
       'Wähle die passende Dokumentenart und wende deren Hinweis an.',
-      ...(section?['Dies ist Abschnitt '+section.number+' von '+section.total+'. Prüfe die sichtbaren Fristen und Klauseln. Andere Abschnitte können sie ergänzen.']:[]),
+      ...(section?.compact?['Wiederholte OCR-Zeilen wurden gekürzt. Gib alle Schemafelder aus, auch bei null. Bei fehlendem Zusammenhang oder widersprüchlichen Fundstellen setze confidence auf low.']:
+        section?['Dies ist Abschnitt '+section.number+' von '+section.total+'. Prüfe die sichtbaren Fristen und Klauseln. Andere Abschnitte können sie ergänzen.']:[]),
       'Prüfe zusätzlich bei jedem Dokument, ob ein konkretes Vertragsverhältnis auf eine mögliche ordentliche oder besondere Kündigung hinweist. Setze cancellation sonst auf null.',
       'Gib bei fehlendem Kündigungstermin eine vorsichtige Einschätzung und benötigte Angaben aus. Vertragsende, Mindestlaufzeit, Zugang und letzter Kündigungstag sind unterschiedliche Angaben. Keine Frist, Rechtsgrundlage oder Zustelladresse erfinden.',
       'Eine denkbare Kündigung ist eine Prüfoption, keine Kündigungsanweisung. Empfiehl einen Entwurf nur bei einem belegten Vertragsverhältnis und einem plausiblen Anlass. Bewerte die Dringlichkeit anhand der belegten Lage und verbleibender Unsicherheit.',
@@ -274,28 +275,33 @@ function validate(raw,content,today) {
   if (data.type==='invoice') {
     const invoiceSource=evidence(raw.invoice_date_evidence);
     const discountSource=evidence(raw.discount_due_evidence);
-    const statusSource=evidence(raw.payment_status_evidence)||evidence(raw.no_action_evidence);
     const predicates={
       paid:/bezahlt|beglichen|zahlung.{0,30}erhalten|bereits.{0,15}überwiesen/,
       direct_debit:/wird.{0,30}eingezogen|wird.{0,30}abgebucht|per lastschrift.{0,30}(?:eingezogen|abgebucht)/,
       due:/zahlungsziel|fällig|zahlbar|zahlung (?:innerhalb von|binnen)|(?:offener|noch zu zahlender) betrag|überweisen.{0,70}\bbis\b|\bbis\b.{0,70}überweisen/
     };
+    const statusSource=evidence(raw.payment_status_evidence)||evidence(raw.no_action_evidence);
     const status=Object.keys(predicates).find(key=>statusSource&&predicates[key].test(statusSource));
+    const standalone=new Set([...content.matchAll(/(?:^|[\n.!?]\s*)(Zahlung (?:innerhalb von|binnen)\s+\d+\s+(?:werk|kalender)?tagen[.!]?(?=\s|$))/gi)]
+      .map(match=>match[1]));
+    const relative=relativeDeadline(raw.payment?.due_evidence)||relativeDeadline(raw.payment_status_evidence)||
+      (standalone.size===1?[...standalone][0]:null);
+    // A standalone payment instruction may supply the status the model omitted.
+    const relativeStatus=relative&&/^zahlung (?:innerhalb von|binnen)\b/i.test(relative)&&
+      !predicates.paid.test(ocr)&&!predicates.direct_debit.test(ocr)?relative:null;
     data.invoice_facts={
       invoice_date:invoiceSource&&data.invoice_date&&sourceDate(data.invoice_date,invoiceSource)
         ?{value:data.invoice_date,evidence:invoiceSource}:null,
       discount_due:discountSource&&/skonto/.test(discountSource)&&raw.discount_due
         ?{value:sourceDate(raw.discount_due,discountSource),evidence:discountSource}:null,
-      payment_status:status?{value:status,evidence:statusSource}:{value:'unknown',evidence:null},
+      payment_status:status?{value:status,evidence:statusSource}:relativeStatus?{value:'due',evidence:relativeStatus}:{value:'unknown',evidence:null},
       payment_due:null
     };
     if (!data.invoice_facts.discount_due?.value) data.invoice_facts.discount_due=null;
     if (data.invoice_date&&!data.invoice_facts.invoice_date)
       issues.add('Für das Rechnungsdatum fehlt eine eigene Fundstelle.');
-    if (status!=='paid'&&status!=='direct_debit') {
-      const relative=relativeDeadline(raw.payment?.due_evidence)||relativeDeadline(raw.payment_status_evidence);
-      if (relative) data.invoice_facts.payment_due={value:null,evidence:relative};
-    }
+    if (relative&&(status==='due'||relativeStatus)&&!predicates.paid.test(ocr)&&!predicates.direct_debit.test(ocr))
+      data.invoice_facts.payment_due={value:null,evidence:relative};
   }
   const cancellation=raw.cancellation;
   if (cancellation&&typeof cancellation==='object'&&!Array.isArray(cancellation)) {
@@ -356,7 +362,7 @@ function validate(raw,content,today) {
   if (data.type==='invoice') {
     const exclusion=evidence(raw.no_action_evidence);
     const noPaymentProven=raw.action_required===false&&exclusion&&
-      /\bbereits\s+(?:bezahlt|beglichen|überwiesen)\b|\bwird\s+(?:per\s+lastschrift\s+)?eingezogen\b|\b(?:zu\s+zahlen|zahlbetrag|offener\s+betrag)[^\d]{0,12}0[,.]00\b/.test(exclusion);
+      /\bbereits\s+(?:vollständig\s+)?(?:bezahlt|beglichen|überwiesen)\b|\bwird\s+(?:per\s+lastschrift\s+)?eingezogen\b|\b(?:zu\s+zahlen|zahlbetrag|offener\s+betrag)[^\d]{0,12}0[,.]00\b/.test(exclusion);
     if (!data.invoice_number||!data.invoice_date||!payment&&!noPaymentProven)
       issues.add('Rechnungsnummer, Rechnungsdatum oder Zahlungsbedarf erfordern eine Prüfung.');
   }
@@ -369,6 +375,15 @@ async function analyzeDocument(garlic,document,prompts,today,mayContinue=()=>tru
   const limit=6000;
   if (!mayContinue()) return null;
   if (content.length<=limit) return validate(await garlic.analyze(document,prompts,null,requestPriority),content,today);
+
+  if (!cache?.get(0)) {
+    const compact=compactInvoiceOcr(content,limit);
+    if (compact) {
+      const result=await analyzeCompactInvoice(garlic,{...document,content:compact},prompts,today,requestPriority);
+      if (!mayContinue()) return null;
+      if (result) return result;
+    }
+  }
 
   const step=limit-800;
   const total=1+Math.ceil((content.length-limit)/step);
@@ -411,6 +426,49 @@ async function analyzeDocument(garlic,document,prompts,today,mayContinue=()=>tru
   };
   if (deadlines.size) data.section_deadlines=[...deadlines.values()].sort((a,b)=>a.due.localeCompare(b.due));
   return {data,actions:[],payment:null,issues:['Langes Dokument abschnittsweise geprüft. Ergebnisse anhand des vollständigen Dokuments bestätigen.']};
+}
+
+function compactInvoiceOcr(content,limit) {
+  if (!/\brechnung(?:sdatum|snummer)?\b/i.test(content)) return null;
+  const seen=new Set();
+  const lines=content.split(/\r?\n/).filter(line=>{
+    // Keep contextual, financial and contractual lines even when repeated.
+    if (!/^\s*(?:firmensitz|registergericht|handelsregister|geschäftsführung|umsatzsteuer-id|datenschutzhinweis|footer)\b/i.test(line)) return true;
+    if (/frist|fällig|zahl|skonto|lastschrift|kündig|einzug|überweis|\b\d{1,2}[./]\d{1,2}[./]\d{2,4}\b/i.test(line)) return true;
+    if (seen.has(line)) return false;
+    seen.add(line);
+    return true;
+  });
+  const compact=lines.join('\n');
+  return compact.length<=limit&&compact.length<=content.length*0.6?compact:null;
+}
+
+async function analyzeCompactInvoice(garlic,document,prompts,today,priority) {
+  let result;
+  try {
+    const raw=await garlic.analyze(document,prompts,{number:1,total:1,compact:true},priority);
+    const paidQuote=short(raw?.payment_status_evidence,600);
+    const confirmedPaid=raw?.type==='invoice'&&raw.confidence==='high'&&raw.action_required===false&&
+      Array.isArray(raw.actions)&&raw.actions.length===0&&paidQuote&&document.content.includes(paidQuote)&&
+      /^bereits vollständig (?:bezahlt|beglichen)(?: am \d{1,2}\.\d{1,2}\.\d{4})?\.?$/i.test(paidQuote)&&
+      !/offen(?:er|e|es|en)?\s+betrag|noch zu zahlen|restbetrag|nachforderung|auch noch|nicht (?:bezahlt|beglichen)|zahlungsziel|fällig|überweisen|lastschrift/i.test(document.content);
+    // A verified full settlement overrides an amount copied from the original invoice total.
+    const outcome=confirmedPaid?{...raw,payment:null,no_action_evidence:paidQuote,
+      sender:typeof raw.sender==='string'&&normalized(document.content).includes(normalized(raw.sender))?raw.sender:null}:raw;
+    result=validate(outcome,document.content,today);
+  } catch (error) {
+    if (error.code==='invalid_response') return null;
+    throw error;
+  }
+  const {data,actions,issues}=result;
+  const facts=data.invoice_facts;
+  if (!facts||issues.length||!facts.invoice_date||!facts.payment_status?.evidence||data.cancellation) return null;
+  if (/skonto/i.test(document.content)&&!facts.discount_due) return null;
+  if (facts.payment_status.value==='due'&&(!result.payment||!facts.payment_due)) return null;
+  if (facts.payment_status.value!=='due'&&result.payment) return null;
+  const deadlines=actions.filter(action=>action.due).sort((a,b)=>a.due.localeCompare(b.due));
+  if (deadlines.length) data.section_deadlines=deadlines;
+  return {data,actions:[],payment:null,issues:['Lange Rechnung anhand des gekürzten OCR-Texts geprüft. Ergebnisse am vollständigen Dokument bestätigen.']};
 }
 
 module.exports={createGarlic,analyzeDocument,validate,isoDate,types,kinds,defaultPrompts};
