@@ -446,6 +446,8 @@ function postDetail(doc){
     '</select></label> '+(routing.expense?'<p>'+E((routing.expense.linked?'Verknüpfte Ausgabe':'Vorhandene Ausgabe zur Prüfung')+': '+
        routing.expense.provider+' · '+routing.expense.invoice_number+' (#'+routing.expense.id+')')+'</p>':'')+
     (routing.expense&&!routing.expense.linked?'<label><input type="checkbox" name="expense_id" value="'+E(routing.expense.id)+'"> Mit dieser vorhandenen Ausgabe verknüpfen</label> ':'')+
+    (routing.learning?'<p><label><input type="checkbox" name="remember"> Für künftige Scans merken ('+
+      E(routing.learning.sender+' · '+routing.learning.label+' '+routing.learning.reference)+')</label></p>':'')+
     '<button type="submit" class="btn primary small">Zuordnung speichern</button></form></section>':'';
   return page(E(doc.title),'Paperless-Dokument '+doc.id,actions)+
     postBatchControls(changeable,doc.review==='passed')+
@@ -695,7 +697,7 @@ document.addEventListener('submit',async event=>{
       const [targetKind,targetId]=values.target.split(':');
       await api('/api/post/documents/'+Number(form.dataset.documentId)+'/assignment',{method:'PATCH',body:JSON.stringify({
         revision:values.revision,target:{kind:targetKind,id:targetId?Number(targetId):undefined},
-        expense_id:values.expense_id?Number(values.expense_id):undefined})});
+        expense_id:values.expense_id?Number(values.expense_id):undefined,remember:values.remember==='on'})});
       notify('Belegzuordnung gespeichert.');
     }
     if (kind==='decision') {

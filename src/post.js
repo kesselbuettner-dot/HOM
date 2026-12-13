@@ -616,7 +616,10 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
     const suggestion=documentRouting?.proposal(raw,fresh?doc.analysis:null);
     const assignment=documentRouting?.assigned(row.scope,row.id);
     const routing=documentRouting?{suggestion,assignment,targets:documentRouting.targets(),revision:raw.modified}:null;
-    if(routing&&fresh)routing.expense=documentRouting.expense(raw,doc.analysis,assignment??suggestion);
+    if(routing&&fresh){
+      routing.expense=documentRouting.expense(raw,doc.analysis,assignment??suggestion);
+      routing.learning=documentRouting.learningCandidate(raw,doc.analysis);
+    }
     return {...doc,url:raw.url,tasks,routing,payment_qr:paymentQr,review_control:managed(row.id)?{
       pending:Boolean(row.review_pending)||!decision, stale:!fresh,
       decision:decision?{choice:decision.choice,actor:decision.actor,at:decision.at,stale:!fresh||decision.modified!==raw.modified||Boolean(row.review_pending),
@@ -633,6 +636,10 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
     if(typeof body?.revision!=='string'||raw.modified!==body.revision)throw error('Der Paperless-Beleg hat sich geändert. Bitte neu laden.',409);
     const assignment=atomic(()=>{
       const selected=documentRouting.assign(row.scope,row.id,body.target,actor);
+      if(body.remember===true){
+        if(row.modified!==raw.modified)throw error('Die Dokumentenprüfung ist nicht mehr aktuell.',409);
+        documentRouting.learn(raw,viewDocument(row).analysis,body.target);
+      }
       if(body.expense_id!=null){
         if(row.modified!==raw.modified)throw error('Die Dokumentenprüfung ist nicht mehr aktuell.',409);
         documentRouting.linkExpense(raw,viewDocument(row).analysis,selected,body.expense_id);

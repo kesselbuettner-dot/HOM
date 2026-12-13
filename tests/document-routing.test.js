@@ -40,5 +40,15 @@ test('Mail übernimmt den Archiv-Eigentümer; Scans brauchen eine eindeutige bel
     assert.throws(()=>routing.save({...settings,scanner_tag:10}),{status:400});
     db.exec('UPDATE households SET active=0 WHERE id=1');
     assert.equal(routing.proposal(mail,{sender:'Telekom'}).target,null);
+    db.exec('UPDATE households SET active=1 WHERE id=1');
+    routing.save({...settings,rules:[]});
+    const learned={...scan,content:'Telekom\nVertragsnummer:ABC-54321'};
+    const analysis={type:'invoice',sender:'Telekom'};
+    assert.equal(routing.learningCandidate(learned,analysis).reference_kind,'contract');
+    assert.equal(routing.learningCandidate({...learned,tags:[10]},analysis),null);
+    routing.learn(learned,analysis,{kind:'house'});
+    assert.equal(routing.proposal(learned,analysis).target.kind,'house');
+    assert.equal(routing.proposal({...learned,content:'Telekom Rechnungsnummer ABC-54321'},analysis).target,null);
+    assert.throws(()=>routing.learn(learned,analysis,{kind:'person',id:2}),{status:409});
   }finally{db.close();}
 });

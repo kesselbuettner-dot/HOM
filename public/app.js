@@ -507,7 +507,8 @@ async function openDocumentRouting(){
     const owner=kind==='owner';
     form.querySelector(owner?'[data-owners]':'[data-rules]').insertAdjacentHTML('beforeend','<div data-row="'+kind+'">'+
       (owner?'<label>Paperless-Nutzer-ID <input data-owner list="routingPaperlessOwners" type="number" min="1" required value="'+E(row.owner??'')+'"></label>':
-        '<label>Anbieter <input data-sender required value="'+E(row.sender??'')+'"></label> <label>Kunden- oder Vertragsmerkmal <input data-reference required value="'+E(row.reference??'')+'"></label>')+
+        '<label>Anbieter <input data-sender required value="'+E(row.sender??'')+'"></label> <label>Kunden- oder Vertragsmerkmal <input data-reference required value="'+E(row.reference??'')+'"></label>'+
+        (row.reference_kind?'<input type="hidden" data-reference-kind value="'+E(row.reference_kind)+'">':''))+
       ' '+targetSelect(row.target)+' <button type="button" class="btn secondary" data-remove>Entfernen</button></div>');
   }
   settings.mappings.forEach(row=>add('owner',row));
@@ -527,7 +528,7 @@ async function openDocumentRouting(){
         mail_tag:Number(form.elements.mail.value)||null,scanner_tag:Number(form.elements.scanner.value)||null,
         mappings:values('[data-row=owner]').map(row=>({owner:Number(row.querySelector('[data-owner]').value),target:readTarget(row)})),
         rules:values('[data-row=rule]').map(row=>({sender:row.querySelector('[data-sender]').value,
-          reference:row.querySelector('[data-reference]').value,target:readTarget(row)}))})});
+          reference:row.querySelector('[data-reference]').value,reference_kind:row.querySelector('[data-reference-kind]')?.value,target:readTarget(row)}))})});
       status.textContent='Zuordnung gespeichert.';
     }catch(error){status.textContent=error.message;}
   });

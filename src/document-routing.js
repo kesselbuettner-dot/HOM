@@ -3,6 +3,16 @@
 const normalize=value=>String(value??'').normalize('NFKC').toLocaleLowerCase('de').replace(/\s+/g,' ').trim();
 const key='paperless_document_routing';
 const empty={mail_tag:null,scanner_tag:null,mappings:[],rules:[]};
+const referenceLabels={contract:'Vertragsnummer',customer:'Kundennummer'};
+function references(content){
+  const found={contract:new Set(),customer:new Set()};
+  const pattern=/\b(vertrags|kunden)[ \t-]*(?:nummer|nr\.?)(?:[ \t]*[:=][ \t]*|[ \t]+)([a-z0-9][a-z0-9./-]{4,59})(?![a-z0-9/-])/gi;
+  for(const [,label,value] of String(content??'').matchAll(pattern)){
+    const ref=normalize(value.replace(/\.+$/,''));
+    if(ref.length>=5&&/\d/.test(ref))found[label.toLowerCase()==='vertrags'?'contract':'customer'].add(ref);
+  }
+  return found;
+}
 function bad(message,status=400){throw Object.assign(new Error(message),{status});}
 function id(value){
   if(!Number.isSafeInteger(value)||value<1)bad('Ungültige ID für die Belegzuordnung.');
@@ -37,7 +47,8 @@ function createDocumentRouting(db){
     const rules=input.rules.map(rule=>{
       const sender=normalize(rule?.sender),reference=normalize(rule?.reference);
       if(sender.length<3||sender.length>150||reference.length<5||reference.length>100)bad('Scannerregeln brauchen Anbieter und ein eindeutiges Vertrags- oder Kundenmerkmal.');
-      return {sender,reference,target:target(rule.target)};
+      const reference_kind=Object.hasOwn(referenceLabels,rule.reference_kind)?rule.reference_kind:undefined;
+      return {sender,reference,target:target(rule.target),...(reference_kind?{reference_kind}:{})};
     });
     const result={mail_tag,scanner_tag,mappings,rules};
     store.run(key,JSON.stringify(result));
@@ -55,13 +66,38 @@ function createDocumentRouting(db){
     }
     const text=normalize(doc.content);
     const sender=normalize(analysis?.sender);
+    const found=references(doc.content);
     const matches=cfg.rules.filter(rule=>{
+      if(rule.reference_kind){
+        const refs=found[rule.reference_kind];
+        return active(rule.target)&&rule.sender===sender&&text.includes(sender)&&refs?.size===1&&refs.has(rule.reference)&&
+          (rule.reference_kind!=='customer'||found.contract.size===0);
+      }
       const reference=rule.reference.replace(/[.*+?^\x24{}()|[\]\\]/g,'\\$&');
       return active(rule.target)&&rule.sender===sender&&text.includes(sender)&&new RegExp('(?:^|[^\\p{L}\\p{N}])'+reference+'(?=$|[^\\p{L}\\p{N}])','u').test(text);
     });
     if(matches.length!==1)return {origin:'scanner',target:null,reason:matches.length?'Widersprüchliche Scannerregeln':'Keine passende Scannerregel'};
     const match=matches[0];
     return {origin:'scanner',target:display(match.target),reason:'Bestätigter Anbieter und Kunden- oder Vertragsmerkmal'};
+  }
+  function learningCandidate(doc,analysis){
+    if(analysis?.type!=='invoice'||proposal(doc,analysis)?.origin!=='scanner')return null;
+    const sender=normalize(analysis.sender);
+    if(sender.length<3||sender.length>150||!normalize(doc.content).includes(sender))return null;
+    const found=references(doc.content);
+    const reference_kind=found.contract.size?'contract':'customer';
+    if(found[reference_kind].size!==1)return null;
+    return {sender,reference_kind,reference:[...found[reference_kind]][0],label:referenceLabels[reference_kind]};
+  }
+  function learn(doc,analysis,value){
+    const candidate=learningCandidate(doc,analysis);
+    if(!candidate)bad('Keine eindeutige Kunden- oder Vertragsnummer für eine Scannerregel gefunden.',409);
+    const cfg=settings();
+    const existing=cfg.rules.filter(rule=>rule.sender===candidate.sender&&rule.reference===candidate.reference);
+    const selected=target(value);
+    if(existing.some(rule=>rule.target.kind!==selected.kind||rule.target.id!==selected.id))
+      bad('Für diesen Anbieter und diese Nummer besteht bereits eine andere Regel. Prüfe sie in den Einstellungen.',409);
+    if(!existing.length)save({...cfg,rules:[...cfg.rules,{...candidate,target:selected}]});
   }
   function active(value){
     return value.kind==='house'||Boolean((value.kind==='household'?household:person).get(value.id));
@@ -107,7 +143,7 @@ function createDocumentRouting(db){
     if(!changed.changes)bad('Der Beleg oder die Ausgabe ist bereits verknüpft.',409);
     return {...candidate,linked:true};
   }
-  return {settings,save,proposal,expense,assigned,assign,targets,linkExpense};
+  return {settings,save,proposal,expense,assigned,assign,targets,linkExpense,learningCandidate,learn};
 }
 
 module.exports={createDocumentRouting};
