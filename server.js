@@ -23,6 +23,7 @@ const serveSetup=require('./src/setup').createSetup({root:ROOT});
 // Erst die Konten und bestehende Sitzungen laden. Vor init() ist auth.enabled
 // immer false, selbst wenn HOM_PASSWORD_HASH korrekt gesetzt wurde.
 auth.init(db);
+const documentRouting=require('./src/document-routing').createDocumentRouting(db);
 if(!auth.enabled && !['127.0.0.1','localhost','::1'].includes(HOST)) {
   throw new Error('NAS-/Netzwerkbetrieb ohne eingerichteten Administrator ist aus Sicherheitsgründen gesperrt. Bitte HOM_PASSWORD_HASH für die Ersteinrichtung hinterlegen.');
 }
@@ -161,7 +162,7 @@ function automaticOverride(key){
   const value=readAutomation.get(automationKeys[key])?.value;
   return value==='1'?true:value==='0'?false:undefined;
 }
-const post=createWorkflow({db,atomic,paperless,garlic,correspondence,approved:paperlessApproved,automaticOverride:automaticOverride('documents')});
+const post=createWorkflow({db,atomic,paperless,garlic,correspondence,documentRouting,approved:paperlessApproved,automaticOverride:automaticOverride('documents')});
 const inboxCleanupKey='mail_tidy_inbox';
 const mailTriage=createMailTriage({db,garlic,automaticOverride:automaticOverride('gmail'),
   inboxCleanupOverride:readAutomation.get(inboxCleanupKey)?.value==='1',protectedCorrespondence:correspondence.isProtected});
@@ -347,6 +348,18 @@ async function handle(req,res){
      }
      if (p==='/api/post'||p.startsWith('/api/post/')) {
        if (user?.role!=='admin') fail('Nur Administratoren dürfen den Dokumentenposteingang öffnen.',403);
+       if (p==='/api/post/document-routing') {
+         if(!auth.enabled)fail('Die Belegzuordnung erfordert ein Administratorkonto.',403);
+         if(req.method==='GET')return send(res,200,{settings:documentRouting.settings(),
+           households:db.prepare('SELECT id,name FROM households WHERE active=1 ORDER BY name').all(),
+           people:db.prepare('SELECT id,display_name AS name FROM auth_users WHERE active=1 ORDER BY display_name').all()});
+         if(req.method==='PATCH')return send(res,200,documentRouting.save(await parseBody(req)));
+       }
+       if (req.method==='GET'&&p==='/api/post/document-routing/owners') {
+         if(!auth.enabled)fail('Die Belegzuordnung erfordert ein Administratorkonto.',403);
+         requirePaperlessApproval();
+         return send(res,200,{owners:await paperless.routingOwners()});
+       }
        if (req.method==='GET'&&p==='/api/post')
          return send(res,200,post.overview(u.searchParams.get('filter')||'open',Number(u.searchParams.get('page')||1)));
        if (req.method==='GET'&&p==='/api/post/review-batch')

@@ -64,7 +64,7 @@ function archiveState(doc) {
   return doc.has_file?'complete':'metadata';
 }
 
-function createWorkflow({db,atomic,paperless,approved,correspondence,config=process.env,garlic=createGarlic(config),automaticOverride}) {
+function createWorkflow({db,atomic,paperless,approved,correspondence,config=process.env,garlic=createGarlic(config),automaticOverride,documentRouting}) {
   db.exec(
     "CREATE TABLE IF NOT EXISTS post_documents ("+
     "scope TEXT NOT NULL, id INTEGER NOT NULL, title TEXT NOT NULL, modified TEXT NOT NULL, visible INTEGER NOT NULL DEFAULT 1, "+
@@ -608,7 +608,9 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
     }
     const paymentQr=fresh&&!row.review_pending&&(!managed(row.id)||tasks.some(task=>task.kind==='pay'&&task.status!=='done'))
       ?await invoiceQr(doc,raw.content):null;
-    return {...doc,url:raw.url,tasks,payment_qr:paymentQr,review_control:managed(row.id)?{
+    const routing=documentRouting?.proposal(raw,fresh?doc.analysis:null);
+    if(routing&&fresh)routing.expense=documentRouting.expense(raw,doc.analysis,routing);
+    return {...doc,url:raw.url,tasks,routing,payment_qr:paymentQr,review_control:managed(row.id)?{
       pending:Boolean(row.review_pending)||!decision, stale:!fresh,
       decision:decision?{choice:decision.choice,actor:decision.actor,at:decision.at,stale:!fresh||decision.modified!==raw.modified||Boolean(row.review_pending),
         metadata:decision.metadata,metadata_note:decision.metadata_note}:null,

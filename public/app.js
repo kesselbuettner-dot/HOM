@@ -318,6 +318,8 @@ function settingsPage(){
   '<input id="privateDocumentId" name="private_document_id" type="number" min="1" step="1" required>'+
   '<div class="help">Bei korrekten Paperless-Rechten wird der Zugriff mit dem Dienstkonto verweigert. Ohne bestandenen Test nicht produktiv nutzen.</div></div>'+
   '<button class="btn secondary" type="submit">Privatzugriff testen</button><p id="paperlessPrivacyResult" class="muted tiny" role="status"></p></form></section>'+
+  '<section class="card setting-card"><h2>Paperless-Belegzuordnung</h2><p>Mailimporte übernehmen den Paperless-Eigentümer. Für Scans gelten die hier hinterlegten Zuordnungsregeln.</p>'+
+  '<button class="btn secondary" type="button" data-document-routing>Zuordnung konfigurieren</button><div id="documentRoutingSettings"></div></section>'+
   '<section class="card setting-card" style="margin-top:20px"><h2>Gmail-Werbefilter</h2>'+
   '<h3>Prüffortschritt</h3><progress id="mailRuleProgress" max="100" value="0" aria-label="Fortschritt der Gmail-Prüfung" hidden style="width:100%"></progress>'+
   '<p id="mailTriageStatus" role="status" style="white-space:pre-line"></p><div id="mailRulesEditor"></div>'+
@@ -482,6 +484,57 @@ async function submitOwnPassword(form){
   const values=Object.fromEntries(new FormData(form));
   await api('/api/auth/password',{method:'POST',body:JSON.stringify(values)});
   form.reset();notify('Passwort geändert. Andere Sitzungen dieses Benutzers wurden beendet.');
+}
+
+async function openDocumentRouting(){
+  const panel=$('documentRoutingSettings');
+  const {settings,households,people}=await api('/api/post/document-routing');
+  if(!panel?.isConnected)return;
+  const targets=[['house','Hausgemeinschaft'],...households.map(x=>['household:'+x.id,'Haushalt · '+x.name]),
+    ...people.map(x=>['person:'+x.id,'Person · '+x.name])];
+  function targetSelect(target){
+    const value=target?.id?target.kind+':'+target.id:target?.kind;
+    return '<select aria-label="Zuordnungsziel" data-target>'+targets.map(([key,name])=>
+      '<option value="'+E(key)+'"'+(key===value?' selected':'')+'>'+E(name)+'</option>').join('')+'</select>';
+  }
+  panel.innerHTML='<form class="admin-form"><label>Paperless-Tag-ID für Mailimporte <input name="mail" type="number" min="1" value="'+E(settings.mail_tag??'')+'"></label>'+
+    '<label>Paperless-Tag-ID für Scans <input name="scanner" type="number" min="1" value="'+E(settings.scanner_tag??'')+'"></label>'+
+    '<h3>Paperless-Eigentümer</h3><div data-owners></div><button type="button" class="btn secondary" data-add="owner">Eigentümer hinzufügen</button>'+
+    '<h3>Scannerregeln</h3><div data-rules></div><button type="button" class="btn secondary" data-add="rule">Regel hinzufügen</button> '+
+    '<button type="submit" class="btn primary">Zuordnung speichern</button><p role="status"></p><datalist id="routingPaperlessOwners"></datalist></form>';
+  const form=panel.querySelector('form');
+  function add(kind,row={}){
+    const owner=kind==='owner';
+    form.querySelector(owner?'[data-owners]':'[data-rules]').insertAdjacentHTML('beforeend','<div data-row="'+kind+'">'+
+      (owner?'<label>Paperless-Nutzer-ID <input data-owner list="routingPaperlessOwners" type="number" min="1" required value="'+E(row.owner??'')+'"></label>':
+        '<label>Anbieter <input data-sender required value="'+E(row.sender??'')+'"></label> <label>Kunden- oder Vertragsmerkmal <input data-reference required value="'+E(row.reference??'')+'"></label>')+
+      ' '+targetSelect(row.target)+' <button type="button" class="btn secondary" data-remove>Entfernen</button></div>');
+  }
+  settings.mappings.forEach(row=>add('owner',row));
+  settings.rules.forEach(row=>add('rule',row));
+  form.addEventListener('click',event=>{
+    const addButton=event.target.closest('[data-add]');
+    if(addButton)add(addButton.dataset.add);
+    event.target.closest('[data-remove]')?.closest('[data-row]').remove();
+  });
+  form.addEventListener('submit',async event=>{
+    event.preventDefault();
+    const values=selector=>[...form.querySelectorAll(selector)];
+    const readTarget=row=>{const [kind,id]=row.querySelector('[data-target]').value.split(':');return id?{kind,id:Number(id)}:{kind};};
+    const status=form.querySelector('[role=status]');
+    try{
+      await api('/api/post/document-routing',{method:'PATCH',body:JSON.stringify({
+        mail_tag:Number(form.elements.mail.value)||null,scanner_tag:Number(form.elements.scanner.value)||null,
+        mappings:values('[data-row=owner]').map(row=>({owner:Number(row.querySelector('[data-owner]').value),target:readTarget(row)})),
+        rules:values('[data-row=rule]').map(row=>({sender:row.querySelector('[data-sender]').value,
+          reference:row.querySelector('[data-reference]').value,target:readTarget(row)}))})});
+      status.textContent='Zuordnung gespeichert.';
+    }catch(error){status.textContent=error.message;}
+  });
+  try{
+    const {owners}=await api('/api/post/document-routing/owners');
+    form.querySelector('datalist').innerHTML=owners.map(x=>'<option value="'+E(x.id)+'">'+E(x.name)+'</option>').join('');
+  }catch{if(form.isConnected)form.querySelector('[role=status]').textContent='Paperless-Nutzerliste nicht verfügbar. Nutzer-IDs können direkt eingetragen werden.';}
 }
 
 async function renderDocumentCleanup(){
@@ -888,6 +941,9 @@ function register(){
    if(target.dataset.runForecast){runForecast().catch(err=>notify(err.message,true));return;}
    if(target.dataset.restore!==undefined){await restoreData();return;}
    if(target.dataset.demo!==undefined){if(confirm('Nur fiktive Beispieldaten laden? Dies ist nur möglich, wenn die Datenbank noch leer ist.'))try{await api('/api/demo',{method:'POST',body:'{}'});notify('Demodaten für 2026 geladen.');year=2026;$('yearPick').value='2026';await refresh();}catch(e){notify(e.message,true);}return;}
+ });
+ document.addEventListener('click',event=>{
+   if(event.target.closest('[data-document-routing]'))openDocumentRouting().catch(error=>notify(error.message,true));
  });
  document.addEventListener('submit',async event=>{
    const form=event.target;

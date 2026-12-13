@@ -218,6 +218,7 @@ function createClient(config=process.env,send=globalThis.fetch){
     return {
       ...publicDocument(doc),modified:String(doc.modified||''),content:typeof doc.content==='string'?doc.content:'',
       tags:Array.isArray(doc.tags)?doc.tags.map(Number):[],
+      owner:Number.isSafeInteger(doc.owner)?doc.owner:null,
       ...workflowMetadata(doc),
       url:new URL('/documents/'+documentId+'/details',browserBase||base).href
     };
@@ -225,6 +226,14 @@ function createClient(config=process.env,send=globalThis.fetch){
   async function workflowDocument(id){
     const documentId=positiveId(id);
     return workflowDetails(await json('/api/documents/'+documentId+'/'),documentId);
+  }
+  async function routingOwners(){
+    const result=[];
+    for await(const user of pages('/api/users/',{page_size:50})){
+      if(Number.isSafeInteger(user.id)&&user.id>0&&typeof user.username==='string'&&user.is_active!==false)
+        result.push({id:user.id,name:user.username});
+    }
+    return result;
   }
   function originalChecksum(doc){
     const version=doc.versions?.[0];
@@ -433,6 +442,6 @@ function createClient(config=process.env,send=globalThis.fetch){
       return {...doc,metadata_error:true,naming_note:'Paperless konnte die Titeländerung nicht bestätigen ('+err.message+')'};
     }
   }
-  return {status,fingerprint,search,document,preview,privateProbe,workflowScope,workflowPage,workflowDocument,workflowPreview,duplicatePreview,duplicateTrashEnabled,automaticDuplicateTrash,autoTrashDuplicates,trashDuplicates,memberDocumentIds,readableWorkflow,applyInvoiceMetadata,applyDocumentTitle};
+  return {status,fingerprint,search,document,preview,privateProbe,workflowScope,workflowPage,workflowDocument,workflowPreview,routingOwners,duplicatePreview,duplicateTrashEnabled,automaticDuplicateTrash,autoTrashDuplicates,trashDuplicates,memberDocumentIds,readableWorkflow,applyInvoiceMetadata,applyDocumentTitle};
 }
 module.exports={createClient,positiveId,PRIVATE_HOST};

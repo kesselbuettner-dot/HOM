@@ -434,12 +434,17 @@ function postDetail(doc){
           postTaskForm({...task,title:postKinds[task.kind]},true)+'</details>').join(''):'')+
       postTaskWorkspace(doc)+
       '<details class="post-details"><summary>Aufgabe anlegen</summary>'+postTaskForm()+'</details></section>';
+  const routing=doc.routing;
+  const routingCard=routing?'<section class="card"><h2>Belegzuordnung</h2><p><strong>'+
+    E(routing.target?.name||'Zur Prüfung bei Eric')+'</strong></p><p>'+E(routing.reason)+'</p>'+
+    (routing.expense?'<p>'+E((routing.expense.linked?'Verknüpfte Ausgabe':'Vorhandene Ausgabe zur Prüfung')+': '+
+       routing.expense.provider+' · '+routing.expense.invoice_number+' (#'+routing.expense.id+')')+'</p>':'')+'</section>':'';
   return page(E(doc.title),'Paperless-Dokument '+doc.id,actions)+
     postBatchControls(changeable,doc.review==='passed')+
     '<div class="post-status-grid">'+[['Dokumentenprüfung',postReview[doc.review]],['Vorgang',taskState],['Archiv',postArchive[doc.archive]]]
       .map(([label,text])=>'<div class="card"><div class="muted tiny">'+E(label)+'</div><strong>'+E(text)+'</strong></div>').join('')+
     '</div><div class="post-review-layout">'+postPreview(doc)+
-    '<div class="post-review-content">'+postDecisionForm(doc,changeable)+
+    '<div class="post-review-content">'+routingCard+postDecisionForm(doc,changeable)+
     (postAiReturn?taskCard+reviewCard:doc.review_control?reviewCard+taskCard:doc.tasks.length?taskCard+reviewCard:reviewCard+taskCard)+'</div></div>'+
     '<section class="card post-history"><h2>Bearbeitungshistorie</h2>'+
     table(['Zeitpunkt','Bearbeitet von','Änderung','Details'],history?[history]:[],empty('◇','Noch keine Änderungen',''))+'</section>';
