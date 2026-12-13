@@ -395,6 +395,11 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
         db.prepare('UPDATE post_documents SET modified=?,title=?,rule_key=? WHERE scope=? AND id=?')
           .run(archived.modified,archived.title,ruleKey,row.scope,row.id);
         saveResult(row,archived,savedDigest,result);
+        if(documentRouting&&!documentRouting.assigned(row.scope,row.id)){
+          const route=documentRouting.proposal(archived,result.data);
+          if(route?.target&&(route.origin==='mail'||result.issues.length===0))
+            documentRouting.assign(row.scope,row.id,route.target,'HOM-Regel');
+        }
         track('analyzed',row.id,'Neue Dokumentenprüfung abgeschlossen');
         db.prepare('DELETE FROM post_analysis_parts WHERE scope=? AND document_id=?').run(row.scope,row.id);
         if (!managed(row.id)) event(row.scope,row.id,'HOME',archived.title!==confirmed.title?'title_updated':'title_skipped',
@@ -608,8 +613,10 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
     }
     const paymentQr=fresh&&!row.review_pending&&(!managed(row.id)||tasks.some(task=>task.kind==='pay'&&task.status!=='done'))
       ?await invoiceQr(doc,raw.content):null;
-    const routing=documentRouting?.proposal(raw,fresh?doc.analysis:null);
-    if(routing&&fresh)routing.expense=documentRouting.expense(raw,doc.analysis,routing);
+    const suggestion=documentRouting?.proposal(raw,fresh?doc.analysis:null);
+    const assignment=documentRouting?.assigned(row.scope,row.id);
+    const routing=documentRouting?{suggestion,assignment,targets:documentRouting.targets(),revision:raw.modified}:null;
+    if(routing&&fresh)routing.expense=documentRouting.expense(raw,doc.analysis,assignment??suggestion);
     return {...doc,url:raw.url,tasks,routing,payment_qr:paymentQr,review_control:managed(row.id)?{
       pending:Boolean(row.review_pending)||!decision, stale:!fresh,
       decision:decision?{choice:decision.choice,actor:decision.actor,at:decision.at,stale:!fresh||decision.modified!==raw.modified||Boolean(row.review_pending),
@@ -618,6 +625,21 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
     }:null,mail_contacts:documentMailContacts(raw.content,doc.analysis?.sender),
       mail_ready:Boolean(correspondence?.ready),mail_error:correspondence?.status()||null,
       history:db.prepare('SELECT actor,event,detail,at FROM post_events WHERE scope=? AND document_id=? ORDER BY id DESC LIMIT 100').all(row.scope,row.id)};
+  }
+
+  async function assignDocument(id,body,actor){
+    if(!documentRouting)throw error('Belegzuordnung ist nicht eingerichtet.',503);
+    const {row,raw}=await accessible(id);
+    if(typeof body?.revision!=='string'||raw.modified!==body.revision)throw error('Der Paperless-Beleg hat sich geändert. Bitte neu laden.',409);
+    const assignment=atomic(()=>{
+      const selected=documentRouting.assign(row.scope,row.id,body.target,actor);
+      if(body.expense_id!=null){
+        if(row.modified!==raw.modified)throw error('Die Dokumentenprüfung ist nicht mehr aktuell.',409);
+        documentRouting.linkExpense(raw,viewDocument(row).analysis,selected,body.expense_id);
+      }
+      return selected;
+    });
+    return assignment;
   }
 
   async function preview(id) {
@@ -1115,7 +1137,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
     if (automatic) start();
     else stopDiscovery();
   }
-  return {status,listRules,saveRule,listAiTasks,runJobs,actionableCount,queue,overview,memberTasks,reviewBatch,detail,preview,correspond,change,prompts,savePrompts,recheckAll,sync,start,stop,setAutomatic};
+  return {status,listRules,saveRule,listAiTasks,runJobs,actionableCount,queue,overview,memberTasks,reviewBatch,detail,assignDocument,preview,correspond,change,prompts,savePrompts,recheckAll,sync,start,stop,setAutomatic};
 }
 
 module.exports={createWorkflow,documentMailContacts};

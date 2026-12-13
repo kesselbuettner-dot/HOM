@@ -435,10 +435,18 @@ function postDetail(doc){
       postTaskWorkspace(doc)+
       '<details class="post-details"><summary>Aufgabe anlegen</summary>'+postTaskForm()+'</details></section>';
   const routing=doc.routing;
+  const routingTarget=routing?.assignment?.target??routing?.suggestion?.target;
+  const routingValue=target=>target?.kind+(target?.id?':'+target.id:'');
   const routingCard=routing?'<section class="card"><h2>Belegzuordnung</h2><p><strong>'+
-    E(routing.target?.name||'Zur Prüfung bei Eric')+'</strong></p><p>'+E(routing.reason)+'</p>'+
-    (routing.expense?'<p>'+E((routing.expense.linked?'Verknüpfte Ausgabe':'Vorhandene Ausgabe zur Prüfung')+': '+
-       routing.expense.provider+' · '+routing.expense.invoice_number+' (#'+routing.expense.id+')')+'</p>':'')+'</section>':'';
+    E(routingTarget?.name||'Zur Prüfung bei Eric')+'</strong></p><p>'+E(routing.assignment?
+      'Bestätigt von '+routing.assignment.actor+' · '+postTime(routing.assignment.changed_at):routing.suggestion?.reason||'Zuordnung noch offen')+'</p>'+
+    '<form data-post-form="assignment" data-document-id="'+E(doc.id)+'"><input type="hidden" name="revision" value="'+E(routing.revision)+'">'+
+    '<label>Ausgabe zuordnen <select name="target" required><option value="">Ziel auswählen</option>'+
+      routing.targets.map(target=>'<option value="'+E(routingValue(target))+'"'+(routingValue(target)===routingValue(routingTarget)?' selected':'')+'>'+E(target.name)+'</option>').join('')+
+    '</select></label> '+(routing.expense?'<p>'+E((routing.expense.linked?'Verknüpfte Ausgabe':'Vorhandene Ausgabe zur Prüfung')+': '+
+       routing.expense.provider+' · '+routing.expense.invoice_number+' (#'+routing.expense.id+')')+'</p>':'')+
+    (routing.expense&&!routing.expense.linked?'<label><input type="checkbox" name="expense_id" value="'+E(routing.expense.id)+'"> Mit dieser vorhandenen Ausgabe verknüpfen</label> ':'')+
+    '<button type="submit" class="btn primary small">Zuordnung speichern</button></form></section>':'';
   return page(E(doc.title),'Paperless-Dokument '+doc.id,actions)+
     postBatchControls(changeable,doc.review==='passed')+
     '<div class="post-status-grid">'+[['Dokumentenprüfung',postReview[doc.review]],['Vorgang',taskState],['Archiv',postArchive[doc.archive]]]
@@ -683,6 +691,13 @@ document.addEventListener('submit',async event=>{
   postBusy=true;
   try {
     const values=Object.fromEntries(new FormData(form));
+    if(kind==='assignment'){
+      const [targetKind,targetId]=values.target.split(':');
+      await api('/api/post/documents/'+Number(form.dataset.documentId)+'/assignment',{method:'PATCH',body:JSON.stringify({
+        revision:values.revision,target:{kind:targetKind,id:targetId?Number(targetId):undefined},
+        expense_id:values.expense_id?Number(values.expense_id):undefined})});
+      notify('Belegzuordnung gespeichert.');
+    }
     if (kind==='decision') {
       const selection=savePostSelection(form);
       if (selection.choice==='tasks'&&!selection.task_types.length) {

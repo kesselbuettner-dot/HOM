@@ -10,9 +10,11 @@ test('Mail übernimmt den Archiv-Eigentümer; Scans brauchen eine eindeutige bel
   try{
     db.exec(`CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
       CREATE TABLE households(id INTEGER PRIMARY KEY,name TEXT,active INTEGER);
-      CREATE TABLE auth_users(id INTEGER PRIMARY KEY,display_name TEXT,active INTEGER);
+      CREATE TABLE auth_users(id INTEGER PRIMARY KEY,display_name TEXT,active INTEGER,role TEXT);
+      CREATE TABLE invoices(id INTEGER PRIMARY KEY,provider TEXT,invoice_number TEXT,household_id INTEGER,paperless_document_id INTEGER);
       INSERT INTO households VALUES(1,'Haushalt Nord',1);
-      INSERT INTO auth_users VALUES(2,'Person Süd',1);`);
+      INSERT INTO auth_users VALUES(2,'Person Süd',1,'user');
+      INSERT INTO invoices VALUES(20,'Telekom','R-101',1,NULL);`);
     const routing=createDocumentRouting(db);
     const mail={tags:[10],owner:7,content:'Telekom Vertragsnummer ABC-54321'};
     assert.equal(routing.proposal(mail,{sender:'Telekom'}),null);
@@ -22,6 +24,15 @@ test('Mail übernimmt den Archiv-Eigentümer; Scans brauchen eine eindeutige bel
     const scan={...mail,tags:[11]};
     assert.equal(routing.proposal(mail,{sender:'Telekom'}).target.name,'Haushalt Nord');
     assert.equal(routing.proposal(scan,{sender:'Telekom'}).target.name,'Person Süd');
+    const assigned=routing.assign('archiv-a',101,{kind:'household',id:1},'Eric');
+    assert.equal(assigned.target.name,'Haushalt Nord');
+    assert.equal(routing.assigned('archiv-b',101),null);
+    assert.deepEqual(routing.targets().map(row=>row.kind),['house','household','person']);
+    const invoice={type:'invoice',sender:'Telekom',invoice_number:'R-101'};
+    assert.equal(routing.expense({id:101},invoice,assigned).id,20);
+    assert.equal(routing.linkExpense({id:101},invoice,assigned,20).linked,true);
+    assert.throws(()=>routing.linkExpense({id:102},invoice,assigned,20),{status:409});
+    assert.equal(db.prepare('SELECT count(*) AS n FROM invoices').get().n,1);
     assert.equal(routing.proposal({...scan,content:'Telekom ABC-543210'},{sender:'Telekom'}).target,null);
     assert.equal(routing.proposal({...scan,tags:[10,11]},{sender:'Telekom'}).target,null);
     routing.save({...settings,rules:[...settings.rules,{...settings.rules[0],target:{kind:'house'}}]});

@@ -395,6 +395,12 @@ async function handle(req,res){
        }
        if (req.method==='POST'&&p==='/api/post/recheck')
          return send(res,202,post.recheckAll(user.username));
+       const assignmentMatch=p.match(/^\/api\/post\/documents\/(\d+)\/assignment$/);
+       if(req.method==='PATCH'&&assignmentMatch){
+         if(!auth.enabled||!allowedOrigins.has(req.headers.origin)||req.headers['content-type']?.split(';')[0]!=='application/json')
+           fail('Belegzuordnung nur aus der angemeldeten HOM-Oberfläche möglich.',403);
+         return send(res,200,await post.assignDocument(assignmentMatch[1],await parseBody(req),user.username));
+       }
        const documentMatch=p.match(/^\/api\/post\/documents\/(\d+)$/);
        if (documentMatch) {
          if (req.method==='GET') return send(res,200,await post.detail(documentMatch[1]));
