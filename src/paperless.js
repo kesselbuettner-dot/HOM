@@ -377,9 +377,10 @@ function createClient(config=process.env,send=globalThis.fetch){
     const moved=[];
     const progress={total:groups.reduce((n,g)=>n+g.documents.length-1,0),checked:0,moved:0,skipped:0};
     onProgress({...progress});
-    function checked(didMove){
+    function checked(didMove,reason='changed'){
       progress.checked++;
       progress[didMove?'moved':'skipped']++;
+      if(!didMove)progress.reasons={...progress.reasons,[reason]:(progress.reasons?.[reason]||0)+1};
       onProgress({...progress});
     }
     async function originalHash(id){
@@ -405,9 +406,11 @@ function createClient(config=process.env,send=globalThis.fetch){
       for(const copy of group.documents){
         if(moved.length>=20||!mayContinue())return moved;
         if(copy.id===keep.id)continue;
-        if(copy.notes||hasHomLink(copy.id)||!await sameMetadata(keep,copy)){checked(false);continue;}
+        if(copy.notes){checked(false,'notes');continue;}
+        if(hasHomLink(copy.id)){checked(false,'linked');continue;}
+        if(!await sameMetadata(keep,copy)){checked(false,'metadata');continue;}
         keepHash??=await originalHash(keep.id);
-        if(keepHash!==await originalHash(copy.id)){checked(false);continue;}
+        if(keepHash!==await originalHash(copy.id)){checked(false,'different');continue;}
         const result=await trashDuplicates({confirm:'paperless-trash',groups:[{keep_id:keep.id,documents:[keep,copy]}]},hasHomLink,
           async()=>mayContinue()&&await sameMetadata(keep,copy));
         if(result.unconfirmed)throw error('Papierkorb-Verschiebung unbestätigt: '+result.unconfirmed+'.',502);

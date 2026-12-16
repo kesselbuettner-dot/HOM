@@ -363,9 +363,39 @@ async function installWebUpdate(target){
   await loadWebUpdate();
 }
 
+function learningPanel({enabled,threshold,items}){
+  const rows=items.map(item=>{
+    const state=item.conflict?'Widerspruch':!enabled?'Pausiert':item.ready?
+      (item.category==='assignment'?'Zuordnung möglich':'Prüfhinweis'):
+      item.count>=threshold?'Ziel prüfen':'Sammelt Beispiele';
+    return '<div class="learning-row"><div><strong>'+E(item.sender)+'</strong><div class="muted">'+
+      E(postTypes[item.type]||item.type)+' · '+E(item.label)+'</div></div><div>'+
+      badge(state,item.conflict?'warn':item.ready&&enabled?'':'neutral')+
+      '<div>'+E(item.count)+(item.count===1?' Beleg · ':' Belege · ')+E(item.result)+'</div></div>'+
+      '<button class="btn secondary small" data-forget="'+E(item.id)+'">Vergessen</button></div>';
+  });
+  return '<div class="card-head"><h2>Lernzentrum</h2><button class="btn secondary small" data-learning="'+
+    (!enabled)+'">'+(enabled?'Mitlernen pausieren':'Mitlernen fortsetzen')+'</button></div>'+
+    '<p>'+(enabled?'HOM lernt aus deinen neuen Entscheidungen.':'Das Sammeln und Anwenden von Lernmustern ist pausiert.')+
+    ' Manuelle Regeln haben Vorrang. Beim Pausieren bleiben die bisherigen Beispiele erhalten.</p>'+
+    '<p>Nach '+threshold+' verschiedenen, gleich zugeordneten Rechnungen mit demselben Anbieter und derselben Vertrags- oder Kundennummer kann HOM neue Scans automatisch zuordnen. Bei Widersprüchen bleibt das Ziel offen.</p>'+
+    '<p>Wiederholte Aufgabenauswahl und Korrekturen an Zahlungsdaten erzeugen Prüfhinweise. Zahlungswerte werden nie aus früheren Belegen übernommen.</p>'+
+    (rows.join('')||'<p class="notice info">Noch keine Lernbeispiele. Ordne eine geprüfte Scanrechnung zu oder bearbeite eine Aufgabe.</p>');
+}
+async function loadLearning(change){
+  const panel=$('learningPanel');
+  if(!panel||panel.getAttribute('aria-busy')==='true')return;
+  panel.setAttribute('aria-busy','true');
+  try{
+    const data=await api('/api/post/learning',change?{method:'PATCH',body:JSON.stringify(change)}:{});
+    if(panel.isConnected)panel.innerHTML=learningPanel(data);
+  }catch(err){
+    if(panel.isConnected)panel.innerHTML='<p class="notice error">'+E(err.message)+'</p><button class="btn secondary" data-learning="reload">Erneut laden</button>';
+  }finally{panel.setAttribute('aria-busy','false');}
+}
 function settingsPage(){
   if(!isAdmin())return page('Kein Zugriff','Diese Funktion steht nur Administratoren zur Verfügung.');
-  const areas={house:'Haus & Update',automation:'Automatische Prüfungen',routing:'Belegzuordnung',archive:'Paperless',mail:'Gmail'};
+  const areas={house:'Haus & Update',automation:'Automatische Prüfungen',routing:'Belegzuordnung',learning:'Lernzentrum',archive:'Paperless',mail:'Gmail'};
   return page('Hauseinstellungen','Haus, Dokumente und automatische Prüfungen verwalten.')+
   '<nav class="settings-menu" aria-label="Einstellungsbereich">'+Object.entries(areas).map(([id,title])=>
     '<button type="button" aria-controls="area-'+id+'" aria-pressed="'+(id==='house')+'" data-area="'+id+'">'+title+'</button>').join('')+'</nav>'+
@@ -388,6 +418,7 @@ function settingsPage(){
   '</div><div class="settings-area" id="area-routing" hidden>'+
   '<section class="card setting-card"><h2>Paperless-Belegzuordnung</h2><p>Bei E-Mails gilt der Eigentümer in Paperless. Für Scans kannst du direkt am Beleg „Für künftige Scans merken“ wählen, wenn Absender und Kunden- oder Vertragsnummer eindeutig erkannt wurden. Hier kannst du die Regeln bearbeiten.</p>'+
   '<button class="btn secondary" type="button" data-document-routing>Zuordnung laden</button><div id="documentRoutingSettings"></div></section>'+
+  '</div><div class="settings-area" id="area-learning" hidden><section class="card setting-card" id="learningPanel" aria-live="polite">Lernstand wird geladen …</section>'+
   '</div><div class="settings-area" id="area-mail" hidden>'+
   '<section class="card setting-card"><h2>Gmail-Werbefilter</h2>'+
   '<h3>Prüffortschritt</h3><progress id="mailRuleProgress" max="100" value="0" aria-label="Fortschritt der Gmail-Prüfung" hidden style="width:100%"></progress>'+
@@ -610,7 +641,7 @@ async function openDocumentRouting(){
 async function renderDocumentCleanup(){
   const title='Dokumente aufräumen';
   $('crumbLabel').textContent=title;
-  root.innerHTML=page(title,'Schreibgeschützte Vorschau für Originaldateien mit gleicher Prüfsumme.')+
+  root.innerHTML=page(title,'Automatische Bereinigung und manuelle Auswahl exakter Kopien in Paperless.')+
     '<section class="card" id="duplicateProgress" aria-live="polite">Automatikstatus wird geladen …</section>'+
     '<section class="card" id="duplicatePreview" role="status">Paperless wird nach exakten Duplikaten durchsucht …</section>';
   root.insertAdjacentHTML('beforeend','<section class="card"><h2>Ähnliche Scans</h2><p>Vergleicht die OCR-Texte der jüngsten 500 freigegebenen Dokumente. Nur zur Sichtprüfung, ohne Papierkorb-Aktion.</p><button id="similarScans" class="btn secondary" type="button">Texte vergleichen</button><div id="similarResults" role="status"></div></section>');
@@ -705,13 +736,18 @@ async function refreshDuplicateProgress(target){
   try{
     const {automatic,approved,current,last}=await api('/api/paperless/duplicate-progress');
     if(!target.isConnected)return;
-    const counts=run=>E(run.checked+(run.total==null?'':' von '+run.total)+' geprüft · '+run.moved+' verschoben · '+run.skipped+' übersprungen');
+    const reasons={notes:'Notizen',linked:'In HOM verknüpft',metadata:'Metadaten oder Schutzprüfung',different:'Dateiinhalt abweichend',changed:'Erneute Prüfung gestoppt'};
+    const counts=run=>E(run.checked+(run.total==null?'':' von '+run.total)+' geprüft · '+run.moved+' verschoben · '+run.skipped+' übersprungen')+
+      (run.reasons?'<br><span class="muted">'+Object.entries(run.reasons).map(([key,n])=>E(reasons[key]+' ('+n+')')).join(' · ')+'</span>':'');
     const status=!automatic?'Automatik aus':!approved?'Wartet auf Paperless-Freigabe':
       current?(current.total==null?'Sucht Duplikatgruppen …':'Prüft gerade'): 'Automatik aktiv · stündlicher Lauf';
     const html='<h2>Automatische Duplikatbereinigung</h2><p>'+E(status)+'</p>'+
+      (automatic?'<p>Pro Stunde gehen bis zu 20 identische Kopien in den Paperless-Papierkorb. HOM vergleicht Originaldateien und Metadaten und schützt verknüpfte Belege. Ähnliche Scans bleiben erhalten.</p>':'')+
       (current&&current.total!=null?'<p>'+counts(current)+'</p>':'')+
       (last?'<p><strong>Letzter Lauf:</strong> '+E(new Date(last.finished_at).toLocaleString('de-DE'))+
-        (last.failed?' · Abgebrochen':'')+'<br>'+counts(last)+'</p>':'<p>Seit der Einführung dieser Anzeige ist noch kein Lauf erfasst.</p>');
+        (last.failed?' · Abgebrochen':'')+'<br>'+counts(last)+
+        (!last.failed&&last.moved>=20&&last.total>last.checked?'<br>Stundenlimit erreicht. Beim nächsten Lauf prüft HOM das Archiv erneut.':'')+
+        '</p>':'<p>Seit der Einführung dieser Anzeige ist noch kein Lauf erfasst.</p>');
     if(target.innerHTML!==html)target.innerHTML=html;
   }catch{if(target.isConnected)target.textContent='Automatikstatus ist zurzeit nicht verfügbar.';}
   if(target.isConnected)setTimeout(()=>void refreshDuplicateProgress(target),4000);
@@ -951,6 +987,16 @@ function register(){
      for(const area of root.querySelectorAll('.settings-area'))
        area.hidden=area.id!==target.getAttribute('aria-controls');
      if(target.dataset.area==='routing')root.querySelector('[data-document-routing]:not([hidden])')?.click();
+     if(target.dataset.area==='learning')void loadLearning();
+     return;
+   }
+   if(target.dataset.learning){
+     await loadLearning(target.dataset.learning==='reload'?null:{enabled:target.dataset.learning==='true'});
+     return;
+   }
+   if(target.dataset.forget){
+     if(confirm('Die Beispiele für dieses Muster vergessen? Gespeicherte Regeln, Belege und Zuordnungen bleiben erhalten.'))
+       await loadLearning({forget:target.dataset.forget});
      return;
    }
    if(target.dataset.webUpdate){

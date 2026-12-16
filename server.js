@@ -360,6 +360,11 @@ async function handle(req,res){
      }
      if (p==='/api/post'||p.startsWith('/api/post/')) {
        if (user?.role!=='admin') fail('Nur Administratoren dürfen den Dokumentenposteingang öffnen.',403);
+       if (p==='/api/post/learning'){
+         if(!auth.enabled)fail('Das Lernzentrum erfordert ein Administratorkonto.',403);
+         if(req.method==='GET')return send(res,200,post.learningOverview());
+         if(req.method==='PATCH')return send(res,200,post.changeLearning(await parseBody(req)));
+       }
        if (p==='/api/post/document-routing') {
          if(!auth.enabled)fail('Die Belegzuordnung erfordert ein Administratorkonto.',403);
          if(req.method==='GET')return send(res,200,{settings:documentRouting.settings(),

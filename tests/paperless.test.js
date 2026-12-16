@@ -68,7 +68,7 @@ test('Automatische Bereinigung schützt Verknüpfungen, Metadaten und abweichend
   assert.deepEqual(await client.autoTrashDuplicates(id=>id===1||id===5,()=>true,undefined,p=>progress.push(p)),[{keep_id:1,copy_id:2}]);
   assert.deepEqual(trash,[2]);
   assert.deepEqual(progress[0],{total:4,checked:0,moved:0,skipped:0});
-  assert.deepEqual(progress.at(-1),{total:4,checked:4,moved:1,skipped:3});
+  assert.deepEqual(progress.at(-1),{total:4,checked:4,moved:1,skipped:3,reasons:{linked:1,metadata:1,different:1}});
 });
 let revoked=false,protectedAllowed=false;
 let hits=[];

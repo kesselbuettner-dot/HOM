@@ -34,7 +34,8 @@ test('Einstellungsbereiche haben eindeutige Ziele und laden den Updatebereich zu
  const ctx=pageRender();
  const html=vm.runInContext("account={role:'admin'};settingsPage()",ctx);
  const areas=[...html.matchAll(/aria-controls="(area-[a-z]+)"/g)].map(m=>m[1]);
- assert.equal(new Set(areas).size,5);
+ assert.equal(new Set(areas).size,6);
+ assert.match(html,/id="area-learning" hidden>/);
  for(const id of areas)assert.equal(html.split('id="'+id+'"').length,2);
  assert.match(html,/id="area-house"><section [^>]+id="webUpdate"/);
  assert.match(html,/id="area-routing" hidden>/);
@@ -55,6 +56,20 @@ test('Mobile KI- und Dokumentansicht behalten Überschriften, beide Raten und di
  assert.match(html,/data-title="Token\/s · Garlic-Generierung">8,7/);
  assert.match(html,/data-title="Dokument"><strong>Beleg &lt;A&gt;/);
  assert.match(html,/data-post-command="open" data-post-value="7"/);
+});
+
+test('Lernhinweise sind unverbindlich und zeigen keine fremden Zahlungsdaten',()=>{
+ const ctx=pageRender();
+ ctx.document.addEventListener=()=>{};
+ vm.runInContext(fs.readFileSync(path.join(__dirname,'..','public','post-ui.js'),'utf8'),ctx);
+ const html=vm.runInContext(`learningHints({hints:[
+   {category:'field',sender:'A&B <test>',label:'Zahlungsziel',count:3},
+   {category:'task',key:'reply',accepted:true,label:'Antwort',result:'Übernommen',sender:'A&B',count:4}
+ ]})`,ctx);
+ assert.match(html,/A&amp;B &lt;test&gt;/);
+ assert.match(html,/Zahlungsziel prüfen/);
+ assert.match(html,/Aufgabe vorbereiten/);
+ assert.doesNotMatch(html,/data-post-form="payment"|data-post-command="paid"/);
 });
 
 test('Benutzerformular sendet neue und bearbeitete Konten über die API',async()=>{

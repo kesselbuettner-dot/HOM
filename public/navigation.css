@@ -73,6 +73,10 @@ main {padding:28px clamp(20px,3vw,42px) 48px}
 .settings-area {max-width:950px;overflow-wrap:anywhere;line-height:1.55}
 .settings-area .setting-card {max-width:none;margin-bottom:16px}
 .settings-area .setting-card > .btn {margin-bottom:6px}
+.learning-row {display:grid;grid-template-columns:1fr 1fr auto;align-items:center;gap:14px;padding:14px 0;border-top:1px solid var(--line)}
+.learning-row .muted,.learning-row .pill+div {font-size:13px;margin-top:3px}
+.learning-row .pill {line-height:1.2}
+#duplicateProgress,#duplicatePreview {margin-bottom:16px;overflow-wrap:anywhere}
 #documentRoutingSettings [data-row] {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,165px),1fr));gap:12px;align-items:end;background:var(--bg);border-radius:10px;padding:14px;margin-bottom:8px}
 #documentRoutingSettings label {font-size:13px;font-weight:600}
 #documentRoutingSettings :is(select,input) {display:block;margin-top:6px;font-size:14px;font-weight:400}
@@ -139,6 +143,8 @@ main {padding:28px clamp(20px,3vw,42px) 48px}
   .settings-menu button,.post-tab {padding:8px 5px;min-height:44px;overflow-wrap:anywhere}
   .settings-menu button:last-child:nth-child(odd) {grid-column:1/-1}
   .review-automation-row {flex-wrap:wrap}
+  .learning-row {grid-template-columns:minmax(0,1fr) auto;gap:8px}
+  .learning-row div:first-child {grid-column:1/-1}
   .post-fields {grid-template-columns:minmax(0,1fr)}
   .post-fields dd {margin-bottom:6px}
   .post-job-card {padding:15px}

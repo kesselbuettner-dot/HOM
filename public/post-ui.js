@@ -382,6 +382,19 @@ function postPreview(doc){
     '<a class="inline-link" href="'+url+'" target="_blank" rel="noopener noreferrer">PDF in neuem Tab</a></div>'+
     '<iframe title="Paperless-Dokumentvorschau" src="'+url+'" referrerpolicy="no-referrer"></iframe></section>';
 }
+function learningHints(doc){
+  if(!doc.hints?.length)return '';
+  return '<section class="card"><h2>Aus deiner Prüfung gelernt</h2>'+
+    doc.hints.map(item=>{
+      const evidence=E(item.count)+' ähnliche Belege von '+E(item.sender);
+      if(item.category==='field')return '<p><strong>'+E(item.label)+' prüfen</strong> · '+evidence+
+        ' erforderten hier eine Korrektur. Bitte mit dem Original abgleichen.</p>';
+      const add=item.accepted&&!doc.review_control&&!doc.analysis?.proposals?.some(p=>p.kind===item.key);
+      return '<p><strong>'+E(item.label)+'</strong> · '+evidence+' · '+E(item.result)+'</p>'+
+        (add?'<details class="post-details"><summary>Aufgabe vorbereiten</summary>'+
+          postTaskForm({kind:item.key,title:postKinds[item.key]})+'</details>':'');
+    }).join('')+'</section>';
+}
 function postDetail(doc){
   const info=doc.analysis||{};
   const changeable=!['queued','running'].includes(doc.review);
@@ -456,7 +469,7 @@ function postDetail(doc){
     '<div class="post-status-grid">'+[['Dokumentenprüfung',postReview[doc.review]],['Vorgang',taskState],['Archiv',postArchive[doc.archive]]]
       .map(([label,text])=>'<div class="card"><div class="muted tiny">'+E(label)+'</div><strong>'+E(text)+'</strong></div>').join('')+
     '</div><div class="post-review-layout">'+postPreview(doc)+
-    '<div class="post-review-content">'+routingCard+postDecisionForm(doc,changeable)+
+    '<div class="post-review-content">'+routingCard+learningHints(doc)+postDecisionForm(doc,changeable)+
     (postAiReturn?taskCard+reviewCard:doc.review_control?reviewCard+taskCard:doc.tasks.length?taskCard+reviewCard:reviewCard+taskCard)+'</div></div>'+
     '<section class="card post-history"><h2>Bearbeitungshistorie</h2>'+
     table(['Zeitpunkt','Bearbeitet von','Änderung','Details'],history?[history]:[],empty('◇','Noch keine Änderungen',''))+'</section>';

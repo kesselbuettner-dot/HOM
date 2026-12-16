@@ -14,6 +14,7 @@ const menu = (() => {
     house: ['Haus & Update', 'update hausbezeichnung'],
     automation: ['Automatische Prüfungen', 'automatik automatische prüfungen'],
     routing: ['Belegzuordnung', 'belegzuordnung scannerregeln'],
+    learning: ['Lernzentrum', 'mitlernen lernstand lernmuster'],
     archive: ['Paperless', 'paperless archiv'],
     mail: ['Gmail', 'gmail mailregeln werbefilter']
   };

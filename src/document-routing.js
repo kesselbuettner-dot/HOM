@@ -70,14 +70,15 @@ function createDocumentRouting(db){
     const matches=cfg.rules.filter(rule=>{
       if(rule.reference_kind){
         const refs=found[rule.reference_kind];
-        return active(rule.target)&&rule.sender===sender&&text.includes(sender)&&refs?.size===1&&refs.has(rule.reference)&&
+        return rule.sender===sender&&text.includes(sender)&&refs?.size===1&&refs.has(rule.reference)&&
           (rule.reference_kind!=='customer'||found.contract.size===0);
       }
       const reference=rule.reference.replace(/[.*+?^\x24{}()|[\]\\]/g,'\\$&');
-      return active(rule.target)&&rule.sender===sender&&text.includes(sender)&&new RegExp('(?:^|[^\\p{L}\\p{N}])'+reference+'(?=$|[^\\p{L}\\p{N}])','u').test(text);
+      return rule.sender===sender&&text.includes(sender)&&new RegExp('(?:^|[^\\p{L}\\p{N}])'+reference+'(?=$|[^\\p{L}\\p{N}])','u').test(text);
     });
-    if(matches.length!==1)return {origin:'scanner',target:null,reason:matches.length?'Widersprüchliche Scannerregeln':'Keine passende Scannerregel'};
+    if(matches.length!==1)return {origin:'scanner',target:null,unmatched:!matches.length,reason:matches.length?'Widersprüchliche Scannerregeln':'Keine passende Scannerregel'};
     const match=matches[0];
+    if(!active(match.target))return {origin:'scanner',target:null,reason:'Das Ziel der Scannerregel ist inaktiv'};
     return {origin:'scanner',target:display(match.target),reason:'Bestätigter Anbieter und Kunden- oder Vertragsmerkmal'};
   }
   function learningCandidate(doc,analysis){

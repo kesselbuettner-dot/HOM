@@ -2,6 +2,17 @@
 
 Paperless-ngx archiviert und OCR-verarbeitet die Scans. HOM prüft freigegebene Post nach dem Import und nach Änderungen. Garlic LLM liefert Vorschläge direkt über die OpenAI-kompatible API der PS4. Aufgaben, Fristen, Zahlungsbestätigungen und Änderungen stehen in HOM unter **Dokumente & Aufgaben** für Administratoren bereit.
 
+## Lernzentrum und feste Regeln
+
+Unter **Hauseinstellungen → Lernzentrum** sehen Administratoren die seit diesem Update gesammelten Beispiele. Dort lässt sich das Mitlernen pausieren oder ein einzelnes Muster vergessen. Vorhandene Belegzuordnungen und feste Regeln bleiben dabei erhalten. HOM speichert die Muster lokal in der HOM-Datenbank. Garlic wird dafür nicht trainiert.
+
+- **Zuordnung speichern** zählt als Beispiel für eine geprüfte Scanrechnung, wenn Absender, Rechnungsnummer und eine eindeutige Vertrags- oder Kundennummer im Text belegt sind. Eine Vertragsnummer hat Vorrang. Pro Rechnungsnummer zählt nur ein Beispiel. Automatische Zuordnungen zählen nicht.
+- Nach drei übereinstimmenden Beispielen ordnet HOM neue, erfolgreich geprüfte Scans mit demselben Merkmal automatisch zu. Ein abweichendes Ziel stoppt die Automatik für dieses Muster. Der Mailimport bleibt an die Eigentümerzuordnung in Paperless gebunden.
+- **Für künftige Scans merken** legt sofort eine feste Regel an. Feste Regeln und bereits gespeicherte Zuordnungen haben Vorrang. Eine automatische Zuordnung erzeugt keine neue Ausgabe.
+- **Prüfhinweise** erscheinen bei wiederholten Aufgabenentscheidungen oder Korrekturen von Zahlungsfeldern beim gleichen Absender und Dokumenttyp. Sie verändern keine Beträge, Fristen, Zahlungsstatus oder Freigaben.
+
+Unter **Dokumente aufräumen** zeigt HOM bei aktivierter Automatik die Zahl der geprüften, verschobenen und übersprungenen Kopien. Ab diesem Update werden die Gründe für übersprungene Kopien je Lauf mitgezählt. Pro Stunde verschiebt HOM bis zu 20 verifizierte Kopien in den Paperless-Papierkorb. Es vergleicht SHA-256 der Originaldateien und prüft Metadaten und Verknüpfungen. Ähnliche OCR-Texte reichen dafür nicht aus.
+
 ## Auf dem NAS einrichten
 
 1. Bestehendes HOM-Datenvolume sichern. Die zur Installation passende aktualisierte Compose-Datei mit den bestehenden Werten, Netzwerken und Volumes verwenden. Die App braucht vom Container aus Zugriff auf die vorhandenen Paperless- und Garlic-Adressen. Die Compose-Dateien öffnen dafür keine zusätzlichen Ports.

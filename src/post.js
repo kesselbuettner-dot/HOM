@@ -111,6 +111,24 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
     CREATE INDEX IF NOT EXISTS post_ai_task_queue ON post_ai_tasks(state,next_at,lease_until);
   `);
   const rules=createRules(db,atomic);
+  const learning=require('./post-learning').createLearning(db);
+  const learningOverview=()=>learning.overview(requireAccess(),documentRouting?.targets()||[]);
+  function changeLearning(input){
+    if(!learning.change(requireAccess(),input))throw error('Lernmuster nicht mehr vorhanden.',409);
+    return learningOverview();
+  }
+  function routeFor(s,raw,analysis){
+    const route=documentRouting?.proposal(raw,analysis);
+    if(!route?.unmatched)return route;
+    const ref=documentRouting.learningCandidate(raw,analysis);
+    if(!ref)return route;
+    const stats=learning.route(s,raw,analysis,ref,documentRouting.targets());
+    if(!stats)return route;
+    const reason=stats.conflict?'Verschiedene Zuordnungen. Bitte selbst auswählen.':
+      stats.inactive?'Gelerntes Ziel ist inaktiv.':stats.target?'Aus '+stats.count+' bestätigten Rechnungen gelernt':
+        stats.count+' von '+learning.threshold+' passenden Rechnungen bestätigt';
+    return {...route,target:stats.target||null,learned:true,reason};
+  }
   const reviewMode=config.HOM_POST_HUMAN_REVIEW==='1';
   const pilot=String(config.HOM_POST_REVIEW_IDS||'').trim();
   const pilotIds=new Set(pilot.split(',').map(Number).filter(id=>Number.isSafeInteger(id)&&id>0));
@@ -291,6 +309,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
     setResult(row,review,archive,issues.join(' ')||null,digest,JSON.stringify(analysis),
       issues.length||manuallyConfirmedPayment?row.payment:newPayment);
     event(s,row.id,'HOME',review,issues.join(' ')||null);
+    return review;
   }
 
   async function process(row) {
@@ -405,11 +424,11 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
       finish(row,()=>{
         db.prepare('UPDATE post_documents SET modified=?,title=?,rule_key=? WHERE scope=? AND id=?')
           .run(archived.modified,archived.title,ruleKey,row.scope,row.id);
-        saveResult(row,archived,savedDigest,result);
+        const review=saveResult(row,archived,savedDigest,result);
         if(documentRouting&&!documentRouting.assigned(row.scope,row.id)){
-          const route=documentRouting.proposal(archived,result.data);
-          if(route?.target&&(route.origin==='mail'||result.issues.length===0))
-            documentRouting.assign(row.scope,row.id,route.target,'HOM-Regel');
+          const route=routeFor(row.scope,archived,result.data);
+          if(route?.target&&(route.origin==='mail'||review==='passed'))
+            documentRouting.assign(row.scope,row.id,route.target,route.learned?'HOM-Lernmuster':'HOM-Regel');
         }
         track('analyzed',row.id,'Neue Dokumentenprüfung abgeschlossen');
         db.prepare('DELETE FROM post_analysis_parts WHERE scope=? AND document_id=?').run(row.scope,row.id);
@@ -638,14 +657,16 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
     const version=revision(row,raw);
     const paymentQr=current&&!row.review_pending&&(!managed(row.id)||tasks.some(task=>task.kind==='pay'&&task.status!=='done'))
       ?await invoiceQr(doc,raw.content):null;
-    const suggestion=documentRouting?.proposal(raw,current?doc.analysis:null);
+    const suggestion=routeFor(row.scope,raw,current?doc.analysis:null);
+    const hints=current?learning.hints(row.scope,raw,doc.analysis).filter(h=>h.category!=='task'||
+      !tasks.some(t=>(t.task_type||t.kind)===h.key)&&!proposals.some(p=>p.kind===h.key&&p.rule_id)):[];
     const assignment=documentRouting?.assigned(row.scope,row.id);
     const routing=documentRouting?{suggestion,assignment,targets:documentRouting.targets(),revision:raw.modified,analysis_revision:version}:null;
     if(routing&&current){
       routing.expense=documentRouting.expense(raw,doc.analysis,assignment??suggestion);
       routing.learning=documentRouting.learningCandidate(raw,doc.analysis);
     }
-    return {...doc,url:raw.url,tasks,routing,payment_revision:current?version:null,payment_qr:paymentQr,review_control:managed(row.id)?{
+    return {...doc,url:raw.url,tasks,routing,hints,payment_revision:current?version:null,payment_qr:paymentQr,review_control:managed(row.id)?{
       pending:Boolean(row.review_pending)||!decision, stale:!fresh,
       decision:decision?{choice:decision.choice,actor:decision.actor,at:decision.at,stale:!fresh||decision.modified!==raw.modified||Boolean(row.review_pending),
         metadata:decision.metadata,metadata_note:decision.metadata_note}:null,
@@ -659,16 +680,20 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
     if(!documentRouting)throw error('Belegzuordnung ist nicht eingerichtet.',503);
     const {row,raw}=await accessible(id);
     if(typeof body?.revision!=='string'||raw.modified!==body.revision)throw error('Der Paperless-Beleg hat sich geändert. Bitte neu laden.',409);
-    if((body.remember===true||body.expense_id!=null)&&(!currentAnalysis(row,raw)||
-      body.analysis_revision!==undefined&&body.analysis_revision!==revision(row,raw)))
+    if((body.remember===true||body.expense_id!=null)&&!currentAnalysis(row,raw)||
+      body.analysis_revision!==undefined&&body.analysis_revision!==revision(row,raw))
       throw error('Die Dokumentenprüfung ist nicht mehr aktuell. Bitte neu laden.',409);
     const assignment=atomic(()=>{
       const selected=documentRouting.assign(row.scope,row.id,body.target,actor);
+      const analysis=viewDocument(row).analysis;
+      const ref=currentAnalysis(row,raw)&&body.analysis_revision===revision(row,raw)&&
+        documentRouting.proposal(raw,analysis)?.unmatched&&documentRouting.learningCandidate(raw,analysis);
+      learning.assign(row,raw,analysis,ref,body.remember===true?null:selected.target);
       if(body.remember===true){
-        documentRouting.learn(raw,viewDocument(row).analysis,body.target);
+        documentRouting.learn(raw,analysis,body.target);
       }
       if(body.expense_id!=null){
-        documentRouting.linkExpense(raw,viewDocument(row).analysis,selected,body.expense_id);
+        documentRouting.linkExpense(raw,analysis,selected,body.expense_id);
       }
       return selected;
     });
@@ -744,6 +769,9 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
         if (draftKinds.has(kind))
           db.prepare('INSERT INTO post_ai_tasks(task_id,decision_id,updated) VALUES(?,?,?)').run(added.lastInsertRowid,request_id,at);
         event(s,id,actor,'task_created',String(added.lastInsertRowid));
+      }
+      if(currentAnalysis(latest,raw)){
+        for(const kind of task_types)learning.task(latest,raw,data,kind,true);
       }
       data.proposals=[];
       db.prepare('UPDATE post_documents SET review_pending=0,analysis=?,updated=? WHERE scope=? AND id=?')
@@ -1044,6 +1072,12 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
               due!==null&&!isoDate(due)||invoiceDate!==null&&!isoDate(invoiceDate))
             throw error('Die Zahlungsangaben sind ungültig.');
           const payment={amount_cents:body.amount_cents,currency:body.currency,due,invoice_number:invoice||null,recipient};
+          if(currentAnalysis(latest,raw)){
+            const old=viewDocument(latest);
+            learning.corrections(latest,raw,old.analysis,{invoice_number:old.analysis?.invoice_number,
+              recipient:old.analysis?.payment_recipient,...old.payment,invoice_date:old.analysis?.invoice_date},
+              {...payment,invoice_date:invoiceDate});
+          }
           const analysis={...JSON.parse(latest.analysis||'{}'),invoice_number:invoice||null,invoice_date:invoiceDate,payment_recipient:recipient};
           db.prepare('UPDATE post_documents SET analysis=?,payment=?,updated=? WHERE scope=? AND id=?')
             .run(JSON.stringify(analysis),JSON.stringify(payment),isoNow(),s,id);
@@ -1081,6 +1115,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
           analysis.dismissed_proposals=[...new Set([...(analysis.dismissed_proposals||[]),body.task_type])];
           db.prepare('UPDATE post_documents SET analysis=?,updated=? WHERE scope=? AND id=?').run(JSON.stringify(analysis),isoNow(),s,id);
           event(s,id,actor,'proposal_discarded',body.task_type);
+          if(currentAnalysis(latest,raw))learning.task(latest,raw,analysis,body.task_type,false);
           break;
         }
         case 'task': {
@@ -1113,6 +1148,8 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
             if (!previous) throw error('Aufgabe nicht gefunden.',404);
             if (latest.paid_at&&previous.kind==='pay'&&body.status!=='done') throw error('Diese Zahlung wurde bereits bestätigt.',409);
             const oldDraft=JSON.parse(previous.details||'{}').draft;
+            const before=JSON.parse(previous.details||'{}').task_type||previous.kind;
+            if(before!==type&&currentAnalysis(latest,raw))learning.task(latest,raw,analysis,before,null);
             if (getJob.get(taskId)) {
               if (type!==(JSON.parse(previous.details||'{}').task_type||previous.kind))
                 throw error('Die Art eines bestätigten KI-Auftrags ist festgelegt.',409);
@@ -1134,6 +1171,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
               db.prepare('UPDATE post_documents SET analysis=?,updated=? WHERE scope=? AND id=?').run(JSON.stringify(analysis),isoNow(),s,id);
             }
           }
+          if(currentAnalysis(latest,raw))learning.task(latest,raw,analysis,type,true);
           break;
         }
         default: throw error('Unbekannte Änderung.');
@@ -1171,7 +1209,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
     if (automatic) start();
     else stopDiscovery();
   }
-  return {status,listRules,saveRule,listAiTasks,runJobs,actionableCount,queue,overview,memberTasks,reviewBatch,detail,assignDocument,preview,correspond,change,prompts,savePrompts,recheckAll,sync,start,stop,setAutomatic};
+  return {status,listRules,saveRule,learningOverview,changeLearning,listAiTasks,runJobs,actionableCount,queue,overview,memberTasks,reviewBatch,detail,assignDocument,preview,correspond,change,prompts,savePrompts,recheckAll,sync,start,stop,setAutomatic};
 }
 
 module.exports={createWorkflow,documentMailContacts};
