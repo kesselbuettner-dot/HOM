@@ -425,7 +425,7 @@ function postDetail(doc){
       '<div class="post-actions">'+(doc.review!=='running'?postButton('Erneut prüfen','retry'):'')+
       (!doc.review_control&&doc.review==='passed'&&info.type?postButton('Paperless-Titel aktualisieren','rename'):'')+
       (changeable&&!doc.review_control&&!postBatch&&doc.review!=='passed'?postButton('Prüfung bestätigen','approve'):'')+
-      (payment&&!doc.paid_at&&doc.review==='passed'&&(!doc.review_control||doc.tasks.some(task=>task.kind==='pay'))?postButton('Als bezahlt markieren','paid','','primary'):'')+'</div>'+
+      (payment&&doc.payment_revision&&!doc.paid_at&&doc.review==='passed'&&(!doc.review_control||doc.tasks.some(task=>task.kind==='pay'))?postButton('Als bezahlt markieren','paid',doc.payment_revision,'primary'):'')+'</div>'+
       (changeable&&!doc.paid_at?'<details class="post-details"><summary>Zahlungsdaten bearbeiten</summary>'+postPaymentForm(doc)+'</details>':'')+
     '</section>';
   const taskCard=    '<section class="card"><h2>Aufgaben</h2>'+
@@ -435,12 +435,12 @@ function postDetail(doc){
       postTaskWorkspace(doc)+
       '<details class="post-details"><summary>Aufgabe anlegen</summary>'+postTaskForm()+'</details></section>';
   const routing=doc.routing;
-  const routingTarget=routing?.assignment?.target??routing?.suggestion?.target;
+  const routingTarget=routing?.assignment?routing.assignment.target:routing?.suggestion?.target;
   const routingValue=target=>target?.kind+(target?.id?':'+target.id:'');
   const routingCard=routing?'<section class="card"><h2>Belegzuordnung</h2><p><strong>'+
-    E(routingTarget?.name||'Zur Prüfung bei Eric')+'</strong></p><p>'+E(routing.assignment?
+    E(routingTarget?.name||'Zuordnung prüfen')+'</strong></p><p>'+E(routing.assignment?
       'Bestätigt von '+routing.assignment.actor+' · '+postTime(routing.assignment.changed_at):routing.suggestion?.reason||'Zuordnung noch offen')+'</p>'+
-    '<form data-post-form="assignment" data-document-id="'+E(doc.id)+'"><input type="hidden" name="revision" value="'+E(routing.revision)+'">'+
+    '<form data-post-form="assignment" data-document-id="'+E(doc.id)+'"><input type="hidden" name="revision" value="'+E(routing.revision)+'"><input type="hidden" name="analysis_revision" value="'+E(routing.analysis_revision)+'">'+
     '<label>Ausgabe zuordnen <select name="target" required><option value="">Ziel auswählen</option>'+
       routing.targets.map(target=>'<option value="'+E(routingValue(target))+'"'+(routingValue(target)===routingValue(routingTarget)?' selected':'')+'>'+E(target.name)+'</option>').join('')+
     '</select></label> '+(routing.expense?'<p>'+E((routing.expense.linked?'Verknüpfte Ausgabe':'Vorhandene Ausgabe zur Prüfung')+': '+
@@ -669,7 +669,7 @@ document.addEventListener('click',async event=>{
       if (command==='paid'&&!confirm('Ist dieser Betrag tatsächlich bereits bezahlt?')) return;
       if (command==='approve'&&value!=='passed'&&!confirm('Habt Ihr das Original geprüft und erforderliche Aufgaben erfasst? Unsichere Zahlungsdaten werden verworfen.')) return;
       const batch=postBatch;
-      await postChange({action:command});
+      await postChange({action:command,...(command==='paid'?{payment_revision:value}:{})});
       if (command==='approve'&&batch&&batch===postBatch) advancePostBatch();
     }
     if (command==='select_task') postMailTask={doc:postId,task:Number(value)};
@@ -696,7 +696,7 @@ document.addEventListener('submit',async event=>{
     if(kind==='assignment'){
       const [targetKind,targetId]=values.target.split(':');
       await api('/api/post/documents/'+Number(form.dataset.documentId)+'/assignment',{method:'PATCH',body:JSON.stringify({
-        revision:values.revision,target:{kind:targetKind,id:targetId?Number(targetId):undefined},
+        revision:values.revision,analysis_revision:values.analysis_revision,target:{kind:targetKind,id:targetId?Number(targetId):undefined},
         expense_id:values.expense_id?Number(values.expense_id):undefined,remember:values.remember==='on'})});
       notify('Belegzuordnung gespeichert.');
     }

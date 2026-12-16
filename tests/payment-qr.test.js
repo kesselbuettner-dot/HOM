@@ -20,6 +20,8 @@ test('SEPA-QR enthält den regulären Betrag und die belegte Referenz',async()=>
 });
 
 test('Bei bezahlten, ungeprüften oder widersprüchlichen Rechnungen gibt es keinen QR',()=>{
+  assert.equal(invoiceQrData(doc,text+'\nBereits vollständig bezahlt.'),null);
+  assert.equal(invoiceQrData(doc,text+'\nBetrag wird per Lastschrift\neingezogen.'),null);
   assert.equal(invoiceQrData({...doc,paid_at:'2026-12-05'},text),null);
   assert.equal(invoiceQrData({...doc,review:'manual'},text),null);
   assert.equal(invoiceQrData(doc,text+'\nDie Rechnung wurde bereits bezahlt.'),null);

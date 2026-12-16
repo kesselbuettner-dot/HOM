@@ -146,4 +146,19 @@ function createDocumentRouting(db){
   return {settings,save,proposal,expense,assigned,assign,targets,linkExpense,learningCandidate,learn};
 }
 
-module.exports={createDocumentRouting};
+// Paperless IDs can remain linked after a change of workflow scope.
+function createLinkCheck(db){
+  const sources=[
+    ['invoices','paperless_document_id'],['tariffs','paperless_document_id'],
+    ['post_tasks','document_id'],['post_document_routing','document_id'],
+    ['post_decisions','document_id'],['post_documents','id','payment IS NOT NULL OR paid_at IS NOT NULL']
+  ];
+  const checks=sources.map(([table,column,condition])=>{
+    const where=condition?' AND ('+condition+')':'';
+    db.exec(`CREATE INDEX IF NOT EXISTS ${table}_paperless_link ON ${table}(${column}) WHERE ${column} IS NOT NULL${where}`);
+    return db.prepare(`SELECT 1 FROM ${table} WHERE ${column}=?${where} LIMIT 1`);
+  });
+  return id=>checks.some(check=>Boolean(check.get(id)));
+}
+
+module.exports={createDocumentRouting,createLinkCheck};

@@ -94,4 +94,7 @@ test('API: Gastarif mit Faktoren, Rechnungs-Snapshot, monatliche Daueraufträge 
  assert.equal(x.status,400);
  x=await req('/api/backup');assert.equal(x.status,200);
  assert.equal(x.value.tables.standing_orders.length,2);
+ const backup=x.value;
+ assert.equal((await req("/api/restore","POST",{...backup,confirm:"RESTORE"})).status,200);
+ assert.deepEqual((await req("/api/backup")).value.tables,backup.tables);
 });

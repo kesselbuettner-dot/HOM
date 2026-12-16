@@ -405,6 +405,15 @@ test('HOM-Dokumentenworkflow über HTTP mit Paperless und Garlic',async t=>{
   assert.equal(initial.archive,'complete');
   assert.equal(initial.url,'https://paperless.example/documents/12/details');
   assert.equal(initial.payment.amount_cents,124560);
+  assert.match(initial.payment_revision,/^[a-f0-9]{64}$/);
+  assert.equal((await update(12,{action:'paid',payment_revision:'veraltet'})).status,409);
+  const originalContent=first.content;
+  first.content+=' Geänderter Text';
+  const stale=(await call(doc(12))).data;
+  assert.equal(stale.payment_qr,null);
+  assert.equal(stale.payment_revision,null);
+  assert.equal((await update(12,{action:'paid'})).status,409);
+  first.content=originalContent;
   assert.equal(initial.tasks.length,1);
   assert.equal(initial.payment_qr.recipient,'Muster GmbH');
   assert.equal(initial.payment_qr.iban,'DE89370400440532013000');
@@ -558,4 +567,46 @@ test('Dokumentenabgleich verarbeitet größere Stapel und zeigt übernommene Erg
  db.prepare("UPDATE post_documents SET review='queued'").run();await workflow.sync();
  const restored=createWorkflow(options).status().progress;
  assert.equal(restored.reused,100);assert.equal(restored.checked,201);assert.ok(restored.updated_at);db.close();
+});
+
+test('Verneinte Zahlung und widersprüchlicher Lastschrifthinweis lösen keine falsche Freigabe aus',()=>{
+  for(const evidence of ['Noch unbezahlt','Noch nicht bezahlt','Keine Zahlung erhalten','Teilweise bezahlt']){
+    const raw={...invoice(),payment_status_evidence:evidence};
+    assert.equal(validate(raw,text+'\n'+evidence).data.invoice_facts.payment_status.value,'unknown');
+  }
+  for(const note of ['Der Betrag wird per Lastschrift\neingezogen.','Bereits vollständig bezahlt.']){
+    const result=validate(invoice(),text+'\n'+note);
+    assert.equal(result.payment,null);
+    assert.match(result.issues.join(' '),/Überweisung widerspricht/);
+  }
+});
+
+test('Nur ausdrücklich bestätigte aktuelle Scannerzuordnungen werden gelernt',async t=>{
+  const db=new (require('node:sqlite').DatabaseSync)(':memory:');
+  t.after(()=>db.close());
+  db.exec(`CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT);
+    CREATE TABLE households(id INTEGER PRIMARY KEY,name TEXT,active INTEGER);
+    CREATE TABLE auth_users(id INTEGER PRIMARY KEY,display_name TEXT,active INTEGER,role TEXT);
+    CREATE TABLE invoices(id INTEGER PRIMARY KEY,provider TEXT,invoice_number TEXT,household_id INTEGER,paperless_document_id INTEGER);`);
+  const routing=require('../src/document-routing').createDocumentRouting(db);
+  routing.save({mail_tag:null,scanner_tag:3,rules:[],mappings:[]});
+  const doc={id:1,title:'Scan',created:'2026-12-01',modified:'1',tags:[3],correspondent:null,document_type:null,
+    content:text+'\nKundennummer: ABC-12345'};
+  const workflow=require('../src/post').createWorkflow({db,documentRouting:routing,atomic:fn=>fn(),approved:()=>true,
+    config:{HOM_POST_ENABLED:'1',HOM_POST_HUMAN_REVIEW:'1'},
+    paperless:{workflowScope:()=>'test',workflowPage:async()=>({documents:[doc],next:false}),workflowDocument:async()=>doc},
+    garlic:{ready:true,analyze:async()=>invoice()}});
+  await workflow.sync();
+  const {routing:review}=await workflow.detail(1);
+  assert.equal(review.learning.reference,'abc-12345');
+  const input={target:{kind:'house'},revision:doc.modified,analysis_revision:review.analysis_revision};
+  await workflow.assignDocument(1,{...input,remember:'true'},'admin');
+  assert.equal(routing.settings().rules.length,0);
+  await assert.rejects(workflow.assignDocument(1,{...input,remember:true,analysis_revision:'alt'},'admin'),{status:409});
+  assert.equal(routing.settings().rules.length,0);
+  await workflow.assignDocument(1,{...input,remember:true},'admin');
+  assert.equal(routing.settings().rules.length,1);
+  await workflow.change(1,{action:'retry'},'admin');
+  assert.equal((await workflow.detail(1)).routing.learning,undefined);
+  await assert.rejects(workflow.assignDocument(1,{...input,remember:true},'admin'),{status:409});
 });

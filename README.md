@@ -52,7 +52,7 @@ Auf der leeren Startseite **„Beispieldaten laden“** wählen. Die Daten sind 
 - **Abschläge/Zahlungen:** pro Haushalt, Ausweis von Nachzahlungen und Guthaben.
 - **Jahresabrechnung:** Gesamtübersicht und separate PDF-Abrechnung je Haushalt; CSV- und Excel-Export.
 - **Prognose:** 1, 3, 5 oder 10 Jahre mit eigener Preis- und Verbrauchsänderung und drei Szenarien.
-- **Backup:** vollständige lokale JSON-Sicherung einschließlich PDF-Anhängen, Wiederherstellung mit doppelter Bestätigung.
+- **Backup:** lokale JSON-Sicherung der Hauskosten einschließlich PDF-Anhängen, Wiederherstellung mit doppelter Bestätigung.
 - **Offline:** Nur `127.0.0.1`, HTML/CSS/JS und SQLite. Keine Übertragung in eine Cloud.
 
 ## Abrechnungsprinzip und wichtige Grenzen
@@ -81,9 +81,9 @@ Die folgenden Regeln werden explizit angewandt. **Bitte vor einer tatsächlichen
 
 ## Backup und Datenhaltung
 
-Die lokale Datenbank liegt unter `data/hauskosten.sqlite`, PDFs unter `data/attachments/`. Eine Sicherungsdatei enthält persönliche Haushalts- und Rechnungsinformationen; sie ist deshalb vertraulich zu behandeln. Beim Wiederherstellen werden sämtliche Einträge ersetzt. Vorher immer ein separates Backup erzeugen.
+Die lokale Datenbank liegt unter `data/hauskosten.sqlite`, PDFs unter `data/attachments/`. Eine Sicherungsdatei enthält persönliche Haushalts- und Rechnungsinformationen; sie ist deshalb vertraulich zu behandeln. Beim Wiederherstellen werden die Hauskostentabellen ersetzt. Benutzer, Einstellungen, Dokumentenprüfungen, Aufgaben, Zuordnungsregeln und E-Mail-Verlauf sind im JSON-Export nicht enthalten. Vorher immer ein separates Backup erzeugen.
 
-Manuelle Sicherung: Server beenden und den ganzen Ordner `data` kopieren. Bei laufendem Server besser die integrierte Backup-Funktion verwenden, statt nur eine SQLite-Datei zu kopieren.
+Für eine vollständige HOM-Sicherung den Server anhalten und den gesamten Ordner `data` bzw. das Datenvolume kopieren. Compose-Dateien, private Konfiguration und Paperless-Archiv separat sichern. Eine einzelne SQLite-Datei aus dem laufenden Betrieb kann unvollständig sein.
 
 Port ändern, beispielsweise auf 4321:
 

@@ -12,6 +12,11 @@ function validIban(iban){
   return remainder===1;
 }
 
+function transferConflict(content){
+  const text=String(content||'').normalize('NFKC').replace(/\s+/g,' ');
+  return /\b(?:bereits\s+(?:vollständig\s+)?(?:bezahlt|beglichen|überwiesen)|zahlung.{0,30}(?:dankend )?erhalten|(?:wird|werden).{0,35}(?:eingezogen|abgebucht)|per lastschrift.{0,30}(?:eingezogen|abgebucht))\b/i.test(text);
+}
+
 function invoiceQrData(doc,content){
   const payment=doc.payment;
   const status=doc.analysis?.invoice_facts?.payment_status;
@@ -21,7 +26,7 @@ function invoiceQrData(doc,content){
   const recipient=String(payment.recipient||'').trim();
   if(!recipient||recipient.length>70||/[\r\n\x00-\x1f]/.test(recipient))return null;
   const source=String(content||'').normalize('NFKC');
-  if(/\b(?:bereits\s+(?:bezahlt|beglichen|überwiesen)|zahlung.{0,30}dankend erhalten|(?:wird|werden).{0,35}(?:eingezogen|abgebucht))\b/i.test(source))return null;
+  if(transferConflict(source))return null;
   const candidates=new Set();
   for(const match of source.matchAll(/\bIBAN[ \t]*:?[ \t]*([A-Z]{2})(?=[ \t]*\d{2})/gi)){
     const country=match[1].toUpperCase();
@@ -54,4 +59,4 @@ async function invoiceQr(doc,content){
   return {...display,image};
 }
 
-module.exports={invoiceQrData,invoiceQr};
+module.exports={invoiceQrData,invoiceQr,transferConflict};

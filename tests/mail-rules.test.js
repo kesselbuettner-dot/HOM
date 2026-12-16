@@ -182,7 +182,14 @@ test('Ein Gmail-MOVE ohne nachgewiesene Ankunft zählt nicht als Verschiebung',a
     const garlic={async classifyMail(){return {kind:'social',evidence:text};}},boxes=[{specialUse:'\\Trash',path:'Trash'}];
     await assert.rejects(service.sync(client,boxes,garlic),/nicht im Papierkorb bestätigt/);
     assert.equal(service.status().totals.moved,0);assert.equal(folder,'INBOX');
-    confirmed=true;service.save(policy);await service.sync(client,boxes,garlic);
+    confirmed=true;
+    const fetchOne=client.fetchOne;
+    client.fetchOne=async(id,query)=>id===91?{...message,emailId:'other'}:fetchOne(id,query);
+    service.save(policy);
+    await assert.rejects(service.sync(client,boxes,garlic),/nicht im Papierkorb bestätigt/);
+    assert.equal(service.status().totals.moved,0);
+    client.fetchOne=fetchOne;
+    service.save(policy);await service.sync(client,boxes,garlic);
     assert.equal(service.status().totals.moved,1);assert.equal(folder,'INBOX');assert.equal(message.flags.has('\\Seen'),true);
   }finally{db.close();}
 });
@@ -205,6 +212,13 @@ test('KI kann einen Originalauszug per Index auswählen, aber keine fremden Bele
     const s=createMailRules({db,account:'indexed',clock:()=>now,protectedCorrespondence:()=>false,parse:async()=>({subject,text,headers:new Map(),attachments:[]})}),p=defaults();p.enabled=true;p.categories.social.action='trash';s.save(p);
     await s.sync(c,[{specialUse:'\\Trash',path:'Trash'}],{async classifyMail(input){assert.equal(input.mailingList,false);assert.equal(input.evidenceOptions[0],subject);return {kind:'social',evidence_index:0};}});
     assert.equal(moved,1);
+    s.save(p);
+    await s.sync(c,[{specialUse:'\\Trash',path:'Trash'}],{async classifyMail(){
+      m.flags.add('\\Seen');
+      return {kind:'social',evidence_index:0};
+    }});
+    assert.equal(moved,1);
+    m.flags.clear();
     s.save(p);await s.sync(c,[{specialUse:'\\Trash',path:'Trash'}],{async classifyMail(){return {kind:'social',evidence_index:999};}});assert.equal(moved,1);
   }finally{db.close();}
 });

@@ -52,3 +52,25 @@ test('Mail übernimmt den Archiv-Eigentümer; Scans brauchen eine eindeutige bel
     assert.throws(()=>routing.learn(learned,analysis,{kind:'person',id:2}),{status:409});
   }finally{db.close();}
 });
+
+test('Papierkorb schützt alle HOM-Verknüpfungen auch nach einem Wechsel des Archivbereichs',()=>{
+  const db=new DatabaseSync(':memory:');
+  try{
+    db.exec(`CREATE TABLE invoices(paperless_document_id INTEGER);
+      CREATE TABLE tariffs(paperless_document_id INTEGER);
+      CREATE TABLE post_tasks(document_id INTEGER);
+      CREATE TABLE post_document_routing(document_id INTEGER);
+      CREATE TABLE post_decisions(document_id INTEGER);
+      CREATE TABLE post_documents(id INTEGER,payment TEXT,paid_at TEXT);
+      INSERT INTO post_documents VALUES(6,'{}',NULL),(7,NULL,'2026-01-01'),(8,NULL,NULL);`);
+    const linked=require('../src/document-routing').createLinkCheck(db);
+    assert.equal(linked(1),false);
+    db.exec(`INSERT INTO invoices VALUES(1);
+      INSERT INTO tariffs VALUES(2);
+      INSERT INTO post_tasks VALUES(3);
+      INSERT INTO post_document_routing VALUES(4);
+      INSERT INTO post_decisions VALUES(5);`);
+    for(let id=1;id<=7;id++)assert.equal(linked(id),true);
+    assert.equal(linked(8),false);
+  }finally{db.close();}
+});

@@ -182,6 +182,7 @@ function requirePaperlessApproval(){
   if(!paperless.status().configured)fail('Paperless nicht vollständig konfiguriert.',503);
   if(!paperlessApproved())fail('Paperless ist noch nicht freigegeben. Admin: Unter Hauseinstellungen zuerst ein bekanntes privates Archivdokument als Negativtest prüfen.',403);
 }
+const hasHomLink=require('./src/document-routing').createLinkCheck(db);
 const duplicateCleanupKey='paperless_duplicate_cleanup_last';
 let duplicateCleanupTimer,duplicateCleanupCurrent=null;
 let duplicateCleanupLast=null;
@@ -191,8 +192,7 @@ async function runDuplicateCleanup(){
   duplicateCleanupCurrent={started_at:new Date().toISOString(),total:null,checked:0,moved:0,skipped:0};
   let failed=false;
   try{
-    const linked=db.prepare('SELECT 1 FROM post_tasks WHERE document_id=? LIMIT 1');
-    const moved=await paperless.autoTrashDuplicates(id=>Boolean(linked.get(id)),paperlessApproved,
+    const moved=await paperless.autoTrashDuplicates(hasHomLink,paperlessApproved,
       ({keep_id,copy_id})=>console.info('[Paperless-Duplikate] Papierkorb:',copy_id,'Archiv:',keep_id),
       progress=>Object.assign(duplicateCleanupCurrent,progress));
     console.info('[Paperless-Duplikate] Lauf beendet:',moved.length,'verschoben');
@@ -416,9 +416,7 @@ async function handle(req,res){
      if(req.method==='GET'&&p==='/api/paperless/duplicate-preview'){
        if(!auth.enabled||user?.role!=='admin')fail('Nur Administratoren dürfen die Aufräumvorschau öffnen.',403);
        requirePaperlessApproval();
-       const scope=paperless.workflowScope();
-       const links=new Set(db.prepare('SELECT DISTINCT document_id FROM post_tasks WHERE scope=?').all(scope).map(row=>row.document_id));
-       return send(res,200,{groups:await paperless.duplicatePreview(id=>links.has(id)),trash_enabled:paperless.duplicateTrashEnabled,
+       return send(res,200,{groups:await paperless.duplicatePreview(hasHomLink),trash_enabled:paperless.duplicateTrashEnabled,
          automatic:paperless.automaticDuplicateTrash});
      }
      if(req.method==='POST'&&p==='/api/paperless/duplicate-trash'){
@@ -426,8 +424,7 @@ async function handle(req,res){
        if(!allowedOrigins.has(req.headers.origin)||req.headers['content-type']?.split(';')[0]!=='application/json')
          fail('Papierkorb-Freigabe nur aus der HOM-Oberfläche möglich.',403);
        requirePaperlessApproval();
-       const linked=db.prepare('SELECT 1 FROM post_tasks WHERE document_id=? LIMIT 1');
-       return send(res,200,await paperless.trashDuplicates(await parseBody(req),id=>Boolean(linked.get(id))));
+       return send(res,200,await paperless.trashDuplicates(await parseBody(req),hasHomLink));
      }
      if(req.method==='GET'&&p==='/api/paperless/status')
        return send(res,200,{...paperless.status(),verified:paperlessApproved()});
@@ -590,7 +587,7 @@ async function handle(req,res){
      }
      if(req.method==='GET'&&p==='/api/backup'){
        const tables=snapshot();const files={};
-       for(const inv of tables.invoices)if(inv.attachment_file){const filepath=path.join(dataPath,'attachments',path.basename(inv.attachment_file));if(fs.existsSync(filepath))files[inv.attachment_file]=fs.readFileSync(filepath).toString('base64');}
+       for(const inv of tables.invoices)if(inv.attachment_file){const filepath=path.join(dataPath,'attachments',path.basename(inv.attachment_file));if(!fs.existsSync(filepath))fail('Rechnungsanhang fehlt. Sicherung unvollständig.',409);files[inv.attachment_file]=fs.readFileSync(filepath).toString('base64');}
        return download(res,`Hauskosten-Backup-${new Date().toISOString().slice(0,10)}.json`,Buffer.from(JSON.stringify({format:'hauskosten-backup-v1',created:new Date().toISOString(),tables,files},null,2)),'application/json; charset=utf-8');
      }
      if(req.method==='POST'&&p==='/api/demo') {demo();return send(res,201,{ok:true});}
@@ -607,17 +604,46 @@ async function handle(req,res){
          if(!/^[a-zA-Z0-9-]+\.pdf$/.test(name))fail('Ungültiger Dateiname in Sicherung.');
          const bin=Buffer.from(data,'base64');if(bin.subarray(0,5).toString()!=='%PDF-'||bin.length>5*1024*1024)fail('Beschädigter Anhang in Sicherung.');attachmentFiles[name]=bin;
        }
-       atomic(()=>{
-         for(const table of [...keys].reverse())db.exec(`DELETE FROM ${table}`);
-         for(const table of keys){for(const row of body.tables[table]){
-           const columns=Object.keys(row).filter(k=>/^[a-z_]+$/.test(k));
-           // columns can be trusted only if present in the local schema
-           const allowed=db.prepare(`PRAGMA table_info(${table})`).all().map(c=>c.name);
-           if(columns.some(c=>!allowed.includes(c)))fail('Unbekannte Sicherungsspalte.');
-           db.prepare(`INSERT INTO ${table} (${columns.join(',')}) VALUES (${columns.map(()=>'?').join(',')})`).run(...columns.map(k=>row[k]));
-         }}
-       });
-       for(const [name,data] of Object.entries(attachmentFiles))fs.writeFileSync(path.join(dataPath,'attachments',name),data);
+       // Never overwrite an existing PDF before the database transaction has committed.
+       const created=[];
+       try{
+         for(const invoice of body.tables.invoices){
+           const name=invoice?.attachment_file;
+           if(name==null)continue;
+           if(typeof name!=='string'||!Object.hasOwn(attachmentFiles,name))fail('Rechnungsanhang fehlt in der Sicherung.');
+           const data=attachmentFiles[name];
+           const original=path.join(dataPath,'attachments',name);
+           if(fs.existsSync(original)){
+             if(fs.readFileSync(original).equals(data))continue;
+             invoice.attachment_file=crypto.randomUUID()+'.pdf';
+           }
+           const target=path.join(dataPath,'attachments',invoice.attachment_file);
+           const fd=fs.openSync(target,'wx',0o600);
+           created.push(target);
+           try{fs.writeFileSync(fd,data);}finally{fs.closeSync(fd);}
+         }
+         atomic(()=>{
+           for(const table of [...keys].reverse())db.exec(`DELETE FROM ${table}`);
+           for(const table of keys){
+             const allowed=new Set(db.prepare(`PRAGMA table_info(${table})`).all().map(c=>c.name));
+             let previous,statement;
+             for(const row of body.tables[table]){
+               if(!row||typeof row!=='object'||Array.isArray(row))fail('Ungültige Sicherungszeile.');
+               const columns=Object.keys(row);
+               if(!columns.length||columns.some(c=>!allowed.has(c)))fail('Unbekannte Sicherungsspalte.');
+               const signature=columns.join(',');
+               if(previous!==signature){
+                 statement=db.prepare(`INSERT INTO ${table} (${signature}) VALUES (${columns.map(()=>'?').join(',')})`);
+                 previous=signature;
+               }
+               statement.run(...columns.map(k=>row[k]));
+             }
+           }
+         });
+       }catch(error){
+         for(const file of created){try{fs.unlinkSync(file);}catch{}}
+         throw error;
+       }
        return send(res,200,{ok:true});
      }
      const match=p.match(/^\/api\/(households|meters|readings|tariffs|invoices|payments|standing_orders|provider_installments)(?:\/(\d+))?$/);
@@ -642,8 +668,11 @@ async function handle(req,res){
            const duplicate=db.prepare('SELECT id FROM invoices WHERE provider=? AND invoice_number=?').get(clean.provider,clean.invoice_number);
            if(duplicate)fail('Diese Rechnungsnummer ist bei diesem Rechnungssteller bereits erfasst.');
          }
-         const newId=insert(table,clean);
-         if(table==='invoices'&&body.attachment){try{attachment(newId,body.attachment);}catch(e){del('invoices',newId);throw e;}}
+         const newId=atomic(()=>{
+           const created=insert(table,clean);
+           if(table==='invoices'&&body.attachment)attachment(created,body.attachment);
+           return created;
+         });
          return send(res,201,{ok:true,id:newId});
        }
        if(req.method==='PATCH'&&entryId&&table!=='standing_orders'){
@@ -666,12 +695,15 @@ async function handle(req,res){
            if(duplicate)fail('Diese Rechnungsnummer ist bei diesem Rechnungssteller bereits erfasst.');
          }
          const keys=Object.keys(clean);
-         db.prepare(`UPDATE ${table} SET ${keys.map(k=>`${k}=?`).join(',')} WHERE id=?`).run(...Object.values(clean),entryId);
-         if(table==='invoices'&&body.attachment){
-           const prior=existing.attachment_file;
-           attachment(entryId,body.attachment);
-           if(prior){try{fs.unlinkSync(path.join(dataPath,'attachments',path.basename(prior)));}catch{}}
-         }
+         const prior=atomic(()=>{
+           const previous=table==='invoices'&&body.attachment?
+             db.prepare('SELECT attachment_file FROM invoices WHERE id=?').get(entryId):null;
+           const result=db.prepare(`UPDATE ${table} SET ${keys.map(k=>`${k}=?`).join(',')} WHERE id=?`).run(...Object.values(clean),entryId);
+           if(!result.changes)fail('Nicht gefunden.',404);
+           if(previous)attachment(entryId,body.attachment);
+           return previous?.attachment_file;
+         });
+         if(prior){try{fs.unlinkSync(path.join(dataPath,'attachments',path.basename(prior)));}catch{}}
          return send(res,200,{ok:true,id:entryId});
        }
      }

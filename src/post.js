@@ -332,7 +332,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
         return;
       }
       const reviewPrompts=prompts(),reviewDate=today();
-      const cacheKey=hash({digest,prompts:reviewPrompts,date:reviewDate,model:garlic.model,version:3,ruleKey});
+      const cacheKey=hash({digest,prompts:reviewPrompts,date:reviewDate,model:garlic.model,version:4,ruleKey});
       db.prepare('DELETE FROM post_analysis_parts WHERE scope=? AND document_id=? AND cache_key<>?').run(row.scope,row.id,cacheKey);
       track(null,row.id,'Vollständigen Dokumentinhalt prüfen');
       let result=await analyzeDocument(garlic,input,reviewPrompts,reviewDate,()=>{
@@ -598,6 +598,10 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
     return {row,raw};
   }
 
+  function currentAnalysis(row,raw){
+    return ['passed','manual'].includes(row.review)&&row.modified===raw.modified&&row.digest===hash(documentInput(raw));
+  }
+
   async function detail(id) {
     const {row,raw}=await accessible(id);
     const tasks=tasksFor(row.scope,row.id).map(task=>({...task,mail:correspondence?.history(task.id)||[],gmail_draft:Boolean(correspondence?.hasDraft(task.id))}));
@@ -611,20 +615,22 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
       const stored=db.prepare('SELECT details FROM post_tasks WHERE id=?').get(task.id);
       task.ai={state:job.state,gmail:job.gmail,error:job.error,attempts:job.attempts,draft_revision:hash(stored.details)};
     }
-    const paymentQr=fresh&&!row.review_pending&&(!managed(row.id)||tasks.some(task=>task.kind==='pay'&&task.status!=='done'))
+    const current=currentAnalysis(row,raw);
+    const version=revision(row,raw);
+    const paymentQr=current&&!row.review_pending&&(!managed(row.id)||tasks.some(task=>task.kind==='pay'&&task.status!=='done'))
       ?await invoiceQr(doc,raw.content):null;
-    const suggestion=documentRouting?.proposal(raw,fresh?doc.analysis:null);
+    const suggestion=documentRouting?.proposal(raw,current?doc.analysis:null);
     const assignment=documentRouting?.assigned(row.scope,row.id);
-    const routing=documentRouting?{suggestion,assignment,targets:documentRouting.targets(),revision:raw.modified}:null;
-    if(routing&&fresh){
+    const routing=documentRouting?{suggestion,assignment,targets:documentRouting.targets(),revision:raw.modified,analysis_revision:version}:null;
+    if(routing&&current){
       routing.expense=documentRouting.expense(raw,doc.analysis,assignment??suggestion);
       routing.learning=documentRouting.learningCandidate(raw,doc.analysis);
     }
-    return {...doc,url:raw.url,tasks,routing,payment_qr:paymentQr,review_control:managed(row.id)?{
+    return {...doc,url:raw.url,tasks,routing,payment_revision:current?version:null,payment_qr:paymentQr,review_control:managed(row.id)?{
       pending:Boolean(row.review_pending)||!decision, stale:!fresh,
       decision:decision?{choice:decision.choice,actor:decision.actor,at:decision.at,stale:!fresh||decision.modified!==raw.modified||Boolean(row.review_pending),
         metadata:decision.metadata,metadata_note:decision.metadata_note}:null,
-      revision:fresh?revision(row,raw):null,proposals
+      revision:fresh?version:null,proposals
     }:null,mail_contacts:documentMailContacts(raw.content,doc.analysis?.sender),
       mail_ready:Boolean(correspondence?.ready),mail_error:correspondence?.status()||null,
       history:db.prepare('SELECT actor,event,detail,at FROM post_events WHERE scope=? AND document_id=? ORDER BY id DESC LIMIT 100').all(row.scope,row.id)};
@@ -634,14 +640,15 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
     if(!documentRouting)throw error('Belegzuordnung ist nicht eingerichtet.',503);
     const {row,raw}=await accessible(id);
     if(typeof body?.revision!=='string'||raw.modified!==body.revision)throw error('Der Paperless-Beleg hat sich geändert. Bitte neu laden.',409);
+    if((body.remember===true||body.expense_id!=null)&&(!currentAnalysis(row,raw)||
+      body.analysis_revision!==undefined&&body.analysis_revision!==revision(row,raw)))
+      throw error('Die Dokumentenprüfung ist nicht mehr aktuell. Bitte neu laden.',409);
     const assignment=atomic(()=>{
       const selected=documentRouting.assign(row.scope,row.id,body.target,actor);
       if(body.remember===true){
-        if(row.modified!==raw.modified)throw error('Die Dokumentenprüfung ist nicht mehr aktuell.',409);
         documentRouting.learn(raw,viewDocument(row).analysis,body.target);
       }
       if(body.expense_id!=null){
-        if(row.modified!==raw.modified)throw error('Die Dokumentenprüfung ist nicht mehr aktuell.',409);
         documentRouting.linkExpense(raw,viewDocument(row).analysis,selected,body.expense_id);
       }
       return selected;
@@ -1036,7 +1043,8 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
         }
         case 'paid':
           if (latest.paid_at) return;
-          if (!latest.payment||latest.review!=='passed'||raw.modified!==latest.modified||
+          if (!latest.payment||latest.review!=='passed'||!currentAnalysis(latest,raw)||
+              body.payment_revision!==undefined&&body.payment_revision!==revision(latest,raw)||
               managed(id)&&!db.prepare("SELECT 1 FROM post_tasks WHERE scope=? AND document_id=? AND kind='pay'").get(s,id))
             throw error('Zahlungsangaben müssen vor der Bestätigung geprüft werden.',409);
           db.prepare('UPDATE post_documents SET paid_at=?,updated=? WHERE scope=? AND id=?').run(isoNow(),isoNow(),s,id);

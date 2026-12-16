@@ -80,11 +80,12 @@ function createClient(config=process.env,send=globalThis.fetch){
         redirect:'error',signal:AbortSignal.timeout(8000)
       });
     }catch{throw error('Paperless ist zurzeit nicht erreichbar.',502);}
-    if(resp.status===401||resp.status===403)throw error(patch?
+    if(!resp.ok)await resp.body?.cancel().catch(()=>{});
+    if(resp.status===401||resp.status===403)throw error(method!=='GET'?
       'Paperless verweigert dem HOM-Dienstkonto den Schreibzugriff (HTTP '+resp.status+').':
       'Paperless verweigert den Lesezugriff. Archivberechtigungen prüfen.',502);
     if(resp.status===404)throw error('Dokument im Archiv nicht gefunden.',404);
-    if(!resp.ok)throw error(patch?'Paperless hat die Änderung abgelehnt (HTTP '+resp.status+').':'Paperless lieferte einen Fehler.',502);
+    if(!resp.ok)throw error(method!=='GET'?'Paperless hat die Änderung abgelehnt (HTTP '+resp.status+').':'Paperless lieferte einen Fehler.',502);
     return resp;
   }
   async function limited(resp,max){
@@ -95,7 +96,7 @@ function createClient(config=process.env,send=globalThis.fetch){
       for(;;){
         const {done,value}=await reader.read();if(done)break;
         size+=value.byteLength;
-        if(size>max)throw error('Die Antwort des Dokumentenarchivs ist zu groß.',502);
+        if(size>max){await reader.cancel().catch(()=>{});throw error('Die Antwort des Dokumentenarchivs ist zu groß.',502);}
         chunks.push(Buffer.from(value));
       }
     }finally{reader.releaseLock();}
@@ -350,7 +351,7 @@ function createClient(config=process.env,send=globalThis.fetch){
     }
     async function sameMetadata(keep,copy){
       const [a,b]=await Promise.all([keep,copy].map(entry=>json('/api/documents/'+entry.id+'/',{full_perms:true})));
-      return a.modified===keep.modified&&b.modified===copy.modified&&a.deleted_at===null&&b.deleted_at===null&&
+      return a.id===keep.id&&b.id===copy.id&&a.modified===keep.modified&&b.modified===copy.modified&&a.deleted_at===null&&b.deleted_at===null&&
         a.user_can_change!==false&&b.user_can_change!==false&&b.is_shared_by_requester!==true&&
         Array.isArray(a.tags)&&Array.isArray(b.tags)&&Array.isArray(b.notes)&&!b.notes.length&&
         Array.isArray(b.custom_fields)&&!b.custom_fields.length&&b.archive_serial_number===null&&

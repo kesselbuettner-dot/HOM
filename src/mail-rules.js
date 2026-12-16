@@ -89,7 +89,7 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
       if(JSON.stringify(rules)!==snapshot)return;
       const {message,coupon,full}=item;
       const markRead=async latest=>{
-        if(latest?.emailId!==message.emailId||!(latest.labels instanceof Set)||
+        if(JSON.stringify(rules)!==snapshot||latest?.emailId!==message.emailId||!(latest.labels instanceof Set)||!(latest.flags instanceof Set)||
           isProtected(latest)||latest.flags?.has('\\Seen'))return;
         if(!await client.messageFlagsAdd(latest.uid,['\\Seen'],uid))
           throw new Error('Gmail-Lesestatus konnte nicht gesetzt werden.');
@@ -100,7 +100,8 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
         if(rule.action==='trash'&&!(rule.keepCodes&&coupon&&!couponExpired(coupon.expires,clock()))&&
           !(rule.keepTracking&&trackingNumber(full))&&message.internalDate&&Number.isFinite(received)&&clock()-received>=rule.days*DAY){
           const latest=await client.fetchOne(message.uid,meta,uid);
-          if(latest&&latest.emailId===message.emailId&&!isProtected(latest)&&
+          if(latest&&latest.emailId===message.emailId&&latest.flags instanceof Set&&latest.labels instanceof Set&&
+            (fullSince||!latest.flags.has('\\Seen'))&&!isProtected(latest)&&
             JSON.stringify(latest.envelope)===JSON.stringify(message.envelope)&&JSON.stringify(rules)===snapshot){
             const moved=await client.messageMove(message.uid,trash,uid);
             if(!moved)throw new Error('Mail konnte nicht in den Papierkorb verschoben werden.');
@@ -112,6 +113,8 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
                 const found=await client.search({emailId:message.emailId},uid);
                 if(found?.length!==1)throw new Error('Gmail hat die Mail nicht im Papierkorb bestätigt.');
                 const destination=await client.fetchOne(found[0],meta,uid);
+                if(!destination||destination.emailId!==message.emailId)
+                  throw new Error('Gmail hat die Mail nicht im Papierkorb bestätigt.');
                 await markRead(destination);
               }finally{await client.mailboxOpen('INBOX');}
             }

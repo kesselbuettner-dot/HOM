@@ -1,5 +1,6 @@
 'use strict';
 
+const {transferConflict}=require('./payment-qr');
 const {PRIVATE_HOST}=require('./paperless');
 
 const types={
@@ -276,12 +277,14 @@ function validate(raw,content,today) {
     const invoiceSource=evidence(raw.invoice_date_evidence);
     const discountSource=evidence(raw.discount_due_evidence);
     const predicates={
-      paid:/bezahlt|beglichen|zahlung.{0,30}erhalten|bereits.{0,15}überwiesen/,
+      paid:/\b(?:bezahlt|beglichen|zahlung.{0,30}erhalten|bereits.{0,15}überwiesen)\b/,
       direct_debit:/wird.{0,30}eingezogen|wird.{0,30}abgebucht|per lastschrift.{0,30}(?:eingezogen|abgebucht)/,
       due:/zahlungsziel|fällig|zahlbar|zahlung (?:innerhalb von|binnen)|(?:offener|noch zu zahlender) betrag|überweisen.{0,70}\bbis\b|\bbis\b.{0,70}überweisen/
     };
     const statusSource=evidence(raw.payment_status_evidence)||evidence(raw.no_action_evidence);
-    const status=Object.keys(predicates).find(key=>statusSource&&predicates[key].test(statusSource));
+    const negated=/\b(?:nicht|kein(?:e|en)?|unbezahlt|teilweise|anteilig)\b/;
+    const status=Object.keys(predicates).find(key=>statusSource&&predicates[key].test(statusSource)&&
+      (key==='due'||!negated.test(statusSource)));
     const standalone=new Set([...content.matchAll(/(?:^|[\n.!?]\s*)(Zahlung (?:innerhalb von|binnen)\s+\d+\s+(?:werk|kalender)?tagen[.!]?(?=\s|$))/gi)]
       .map(match=>match[1]));
     const relative=relativeDeadline(raw.payment?.due_evidence)||relativeDeadline(raw.payment_status_evidence)||
@@ -353,6 +356,10 @@ function validate(raw,content,today) {
       issues.add('Zahlbetrag, Währung oder Zahlungsempfänger sind nicht eindeutig belegt.');
     }
   }
+  if(payment&&(transferConflict(ocr)||['paid','direct_debit'].includes(data.invoice_facts?.payment_status?.value))){
+    issues.add('Die Überweisung widerspricht einem Zahlungshinweis im Dokument. Bitte manuell prüfen.');
+    payment=null;
+  }
   const pay=actions.find(action=>action.kind==='pay');
   if (Boolean(payment)!==Boolean(pay)||payment&&pay.due&&payment.due&&pay.due!==payment.due)
     issues.add('Zahlungsdaten und Zahlungsaufgabe widersprechen sich.');
@@ -361,7 +368,7 @@ function validate(raw,content,today) {
   if (!data.summary||data.type==='other') issues.add('Dokumentenart oder Zusammenfassung sind nicht eindeutig.');
   if (data.type==='invoice') {
     const exclusion=evidence(raw.no_action_evidence);
-    const noPaymentProven=raw.action_required===false&&exclusion&&
+    const noPaymentProven=raw.action_required===false&&exclusion&&!/\b(?:nicht|kein(?:e|en)?|teilweise|anteilig)\b/.test(exclusion)&&
       /\bbereits\s+(?:vollständig\s+)?(?:bezahlt|beglichen|überwiesen)\b|\bwird\s+(?:per\s+lastschrift\s+)?eingezogen\b|\b(?:zu\s+zahlen|zahlbetrag|offener\s+betrag)[^\d]{0,12}0[,.]00\b/.test(exclusion);
     if (!data.invoice_number||!data.invoice_date||!payment&&!noPaymentProven)
       issues.add('Rechnungsnummer, Rechnungsdatum oder Zahlungsbedarf erfordern eine Prüfung.');

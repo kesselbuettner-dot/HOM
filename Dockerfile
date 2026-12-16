@@ -1,7 +1,7 @@
 FROM node:22-bookworm-slim
 WORKDIR /app
-COPY --chown=node:node package.json server.js ./
-RUN npm install --omit=dev --no-audit --no-fund
+COPY --chown=node:node package.json package-lock.json server.js ./
+RUN npm ci --omit=dev --no-audit --no-fund
 COPY --chown=node:node src/ ./src/
 COPY --chown=node:node public/ ./public/
 RUN mkdir -p /app/data/attachments && chown -R node:node /app/data
