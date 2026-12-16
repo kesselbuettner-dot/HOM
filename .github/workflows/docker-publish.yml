@@ -14,6 +14,10 @@ concurrency:
 
 jobs:
   build-and-publish:
+    # Der Updater vergleicht zweimal mit latest. Währenddessen darf dieser Push das Tag nicht wechseln.
+    concurrency:
+      group: hom-latest-${{ github.sha }}
+      cancel-in-progress: false
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:

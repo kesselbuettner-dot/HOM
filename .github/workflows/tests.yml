@@ -12,6 +12,11 @@ jobs:
           node-version: '22'
       - run: npm ci --no-audit --no-fund && npm test
   web-updater:
+    needs: test
+    # Der Updater vergleicht zweimal mit latest. Währenddessen darf dieser Push das Tag nicht wechseln.
+    concurrency:
+      group: hom-latest-${{ github.sha }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -63,7 +68,10 @@ jobs:
             response.on('data',data=>{body+=data;});
             response.on('end',()=>{
               const status=JSON.parse(body);
-              if(response.statusCode!==200||status.available!==false) process.exitCode=1;
+              if(response.statusCode!==200||status.available!==false) {
+                console.error('Unerwarteter Updater-Status',response.statusCode,status.available,status.check_error);
+                process.exitCode=1;
+              }
             });
           }).on('error',()=>{process.exitCode=1;});
           JS
