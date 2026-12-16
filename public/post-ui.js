@@ -531,7 +531,7 @@ function postRules(rules){
     postButton('Zur Übersicht','back'))+
     '<section class="card"><details><summary>Regel anlegen</summary>'+postRuleEditor()+'</details></section>'+
     rules.map(rule=>'<section class="card"><details><summary>'+E(rule.name)+' · Version '+rule.version+' · '+
-      (rule.active?'Aktiv':'Inaktiv')+'</summary>'+postRuleEditor(rule)+
+      (rule.active?'Aktiv':'Inaktiv')+(rule.source_decision?' · Aus einer bestätigten Korrektur':'')+'</summary>'+postRuleEditor(rule)+
       '<details><summary>Versionsverlauf</summary><ul>'+rule.versions.map(version=>
         '<li><strong>Version '+version.version+' · '+E(version.name)+'</strong> · '+E(postTime(version.created_at))+' · '+E(version.actor)+
         ' · '+(version.active?'Aktiv':'Inaktiv')+' · '+E(postTypes[version.document_type]||'Alle Dokumentarten')+' · Reihenfolge '+version.position+

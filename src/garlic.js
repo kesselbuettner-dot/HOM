@@ -232,6 +232,15 @@ function isoDate(value) {
 const normalized=value=>value.normalize('NFKC').toLocaleLowerCase('de').replace(/\s+/g,' ').trim();
 const short=(value,max)=>typeof value==='string'&&value.trim()&&value.trim().length<=max?value.trim():null;
 
+// A short quote can omit a condition or refer to just one instalment.
+function disputedSettlement(ocr){
+  return /\b(?:falls|sofern|wenn|sollten?|vorausgesetzt)\b[^.!?]{0,100}\b(?:bezahlt|beglichen|überwiesen|eingezogen|abgebucht)\b/u.test(ocr)||
+    /\b(?:anzahlung|teilzahlung|abschlagszahlung|teilweise|anteilig|unbezahlt|rücklastschrift|nachforderung)\b/u.test(ocr)||
+    /\b(?:nicht|kein(?:e|en)?)\b.{0,30}\b(?:bezahlt|beglichen|überwiesen|eingezogen|abgebucht|erhalten)\b/u.test(ocr)||
+    /\b(?:restbetrag|offen(?:er|en|es|e)? betrag|noch zu zahlen|noch offen|zahlbetrag|zu zahlen)\b(?!\s*[:=]?\s*(?:eur\s*)?0[,.]00\b)/u.test(ocr)||
+    /(?:\bbitte überweisen|überweisen sie|noch zu überweisen|lastschrift fehlgeschlagen)\b/u.test(ocr);
+}
+
 function validate(raw,content,today) {
   if (!raw||typeof raw!=='object'||Array.isArray(raw)||typeof raw.type!=='string'||!Object.hasOwn(types,raw.type)||
       !['high','low'].includes(raw.confidence)||![true,false,null].includes(raw.action_required)||
@@ -368,6 +377,12 @@ function validate(raw,content,today) {
   if (!data.summary||data.type==='other') issues.add('Dokumentenart oder Zusammenfassung sind nicht eindeutig.');
   if (data.type==='invoice') {
     const exclusion=evidence(raw.no_action_evidence);
+    const fact=data.invoice_facts.payment_status;
+    if ((['paid','direct_debit'].includes(fact.value)||exclusion)&&disputedSettlement(ocr)) {
+      data.invoice_facts.payment_status={value:'unknown',evidence:null};
+      issues.add('Zahlungshinweis ist bedingt oder widersprüchlich. Bitte Restbetrag prüfen.');
+      payment=null;
+    }
     const noPaymentProven=raw.action_required===false&&exclusion&&!/\b(?:nicht|kein(?:e|en)?|teilweise|anteilig)\b/.test(exclusion)&&
       /\bbereits\s+(?:vollständig\s+)?(?:bezahlt|beglichen|überwiesen)\b|\bwird\s+(?:per\s+lastschrift\s+)?eingezogen\b|\b(?:zu\s+zahlen|zahlbetrag|offener\s+betrag)[^\d]{0,12}0[,.]00\b/.test(exclusion);
     if (!data.invoice_number||!data.invoice_date||!payment&&!noPaymentProven)

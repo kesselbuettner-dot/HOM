@@ -243,6 +243,48 @@ function createClient(config=process.env,send=globalThis.fetch){
       version?.is_root===true&&Number(version.id)===Number(doc.id)&&/^([a-f0-9]{32}|[a-f0-9]{64})$/.test(checksum)
       ?checksum:null;
   }
+  // Read-only suggestions. These matches never enter the checksum-based trash plan.
+  async function similarScans(){
+    if(!workflowScope())throw error('Paperless-Posteingang noch nicht eingerichtet.',503);
+    const buckets=new Map(),pairs=[],seen=new Set();
+    let scanned=0,eligible=0;
+    for(let page=1;page<=10;page++){
+      const result=await json('/api/documents/',{page,page_size:50,ordering:'-id',fields:'id,tags,title,content',
+        ...(readableWorkflow?{}:{tags__id__all:[release[0],workflowTag[0]].join(',')})});
+      if(!Array.isArray(result.results))throw error('Unerwartete Dokumentenliste.',502);
+      for(const doc of result.results){
+        const id=Number(doc.id);
+        if(!workflowAllowed(doc)||seen.has(id))continue;
+        seen.add(id);
+        scanned++;
+        const words=String(doc.content||'').slice(0,20000).normalize('NFKC').toLowerCase().match(/[\p{L}\d]+/gu)||[];
+        if(words.length<35)continue;
+        const grams=new Set();
+        for(let i=2;i<words.length;i++)grams.add(words.slice(i-2,i+1).join(' '));
+        if(grams.size<25)continue;
+        eligible++;
+        const item={id,title:String(doc.title||'').slice(0,180),url:new URL('/documents/'+id+'/details',browserBase||base).href};
+        // Require matching numbers to distinguish otherwise identical invoice templates.
+        const key=crypto.createHash('sha256').update(words.filter(w=>/\d/.test(w)).join('|')).digest('hex');
+        const bucket=buckets.get(key)||[];
+        for(const prior of bucket){
+          if(Math.min(grams.size,prior.grams.size)<0.85*Math.max(grams.size,prior.grams.size))continue;
+          let common=0;
+          for(const gram of grams)if(prior.grams.has(gram))common++;
+          const similarity=2*common/(grams.size+prior.grams.size);
+          if(similarity>=0.90){
+            pairs.push({documents:[prior.item,item],percent:Math.round(similarity*100)});
+            break;
+          }
+        }
+        bucket.push({grams,item});
+        buckets.set(key,bucket);
+        if(pairs.length>=30)return {pairs,scanned,eligible,limited:true};
+      }
+      if(!result.next)return {pairs,scanned,eligible,limited:false};
+    }
+    return {pairs,scanned,eligible,limited:true};
+  }
   async function duplicatePreview(hasHomLink=()=>false,limit=20){
     if(!workflowScope())throw error('Paperless-Posteingang noch nicht eingerichtet.',503);
     const groups=new Map();
@@ -443,6 +485,6 @@ function createClient(config=process.env,send=globalThis.fetch){
       return {...doc,metadata_error:true,naming_note:'Paperless konnte die Titeländerung nicht bestätigen ('+err.message+')'};
     }
   }
-  return {status,fingerprint,search,document,preview,privateProbe,workflowScope,workflowPage,workflowDocument,workflowPreview,routingOwners,duplicatePreview,duplicateTrashEnabled,automaticDuplicateTrash,autoTrashDuplicates,trashDuplicates,memberDocumentIds,readableWorkflow,applyInvoiceMetadata,applyDocumentTitle};
+  return {status,fingerprint,search,document,preview,privateProbe,workflowScope,workflowPage,workflowDocument,workflowPreview,routingOwners,similarScans,duplicatePreview,duplicateTrashEnabled,automaticDuplicateTrash,autoTrashDuplicates,trashDuplicates,memberDocumentIds,readableWorkflow,applyInvoiceMetadata,applyDocumentTitle};
 }
 module.exports={createClient,positiveId,PRIVATE_HOST};

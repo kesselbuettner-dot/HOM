@@ -142,3 +142,16 @@ test('Der freigegebene Altbestand erweitert nur den Posteingang und respektiert 
  await assert.rejects(archive.workflowDocument(13),{status:502});
  await assert.rejects(archive.document(12),{status:403});
 });
+
+test('Ähnliche Scans bleiben schreibgeschützt, fremde Tags und andere Rechnungsnummern sind ausgeschlossen',async()=>{
+  const text=Array.from({length:95},(_,i)=>'Zeile'+i).join(' ')+' Rechnung 1234 Beispiel GmbH';
+  const client=createClient({...cfg,HOM_POST_TAG_ID:'30'},async(url,options)=>{
+    assert.equal(options.method,undefined);
+    return Response.json({next:null,results:[text,text.replace('Beispiel','Beisplel'),text.replace('1234','4567'),text]
+      .map((content,i)=>({id:i+1,title:'Scan',tags:i===3?[99]:[99,30],content}))});
+  });
+  const result=await client.similarScans();
+  assert.equal(result.pairs.length,1);
+  assert.deepEqual(result.pairs[0].documents.map(d=>d.id),[1,2]);
+  assert.ok(!JSON.stringify(result).includes('Zeile'));
+});

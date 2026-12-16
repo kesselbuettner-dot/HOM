@@ -79,7 +79,27 @@ Die folgenden Regeln werden explizit angewandt. **Bitte vor einer tatsächlichen
 
 **Das Programm ist eine private Kosten- und Prognoserechenhilfe, nicht automatisch eine rechtsverbindliche Mieter- oder Heizkostenabrechnung.** Kein Produktivbetrieb als öffentlich erreichbarer Webserver ohne zusätzliche Zugangskontrolle und Sicherheitsprüfung.
 
+## Stabilitätsupdate
+
+- Die Übersicht zeigt Administratoren den letzten Lauf, ausstehende Prüfungen und Fehler. Die angezeigte Freigabe und Konfiguration sind keine Live-Verbindungstests.
+- Nach Verbindungsfehlern, Zeitüberschreitungen und HTTP 429 oder 5xx wartet ein Beleg 30 Sekunden bis acht Minuten. Bei aktiver Automatik wird er frühestens beim nächsten Prüflauf erneut bearbeitet.
+- Bei einer neuen Analyse landen widersprüchliche Zahlungsangaben in der Prüfansicht. Rechnungen aus früheren Kalenderjahren mit abgelaufenem oder fehlendem Zahlungsziel und erkanntem Zahlbetrag erfordern eine Bestätigung. Bestehende Aufgaben bleiben erhalten. Abgelaufene Einzeltermine außerhalb von Zahlungen werden als Historie gespeichert.
+- Unter „Dokumente aufräumen“ vergleicht HOM auf Anforderung bis zu 500 der jüngsten freigegebenen OCR-Texte. Je Text zählen die ersten 20.000 Zeichen, mindestens 35 Wörter, identische Zahlenmerkmale und mindestens 90 % Übereinstimmung der Wortdreiergruppen. Die Anzeige endet nach 30 Paaren. Es gibt keine automatische Löschung aufgrund der Textähnlichkeit.
+
+## Vollsicherung im HOM-Container
+
+Für alle lokalen HOM-Daten einen privaten, beschreibbaren NAS-Ordner als /sicherung einbinden. Für jeden Lauf einen neuen Unterordner angeben. Der Befehl erzeugt eine konsistente SQLite-Kopie und kopiert die zugehörigen Rechnungs-PDFs. Für einen kontrollierten Umzug zuerst die Automatik pausieren und laufende Aufträge abwarten.
+
+    node src/snapshot.js /sicherung/hom-kopie
+
+Nur abgeschlossene Kopien mit HOM-SNAPSHOT.OK verwenden. Sie enthalten auch Benutzer, Passwort-Hashes, Einstellungen, Regeln, E-Mail-Status, Zuordnungen und Aufgaben. Vertraulich aufbewahren und den Zugriff beschränken. Sitzungen werden aus der Kopie entfernt. Paperless-Originale, Gmail, externe Zugangsdaten und Docker-Konfiguration separat sichern.
+
+Zur Wiederherstellung HOM stoppen. Den bisherigen Datenordner als Rückfallkopie behalten. Die gesamte Sicherung in ein neues beschreibbares Datenverzeichnis kopieren, dieses als /app/data beziehungsweise HAUSKOSTEN_DATA einbinden und HOM starten. Nach der Anmeldung Regeln, offene Aufgaben und PDF-Belege kontrollieren. Vor erneuten Mailaktionen den Stand mit Gmail abgleichen.
+
 ## Backup und Datenhaltung
+
+Der JSON-Export ist für Hauskosten bis 96 MiB und 30.000 Zeilen je Tabelle vorgesehen. Für größere Datenbestände die Vollsicherung verwenden. Ein vorgeschalteter Proxy kann ein niedrigeres Upload-Limit haben.
+
 
 Die lokale Datenbank liegt unter `data/hauskosten.sqlite`, PDFs unter `data/attachments/`. Eine Sicherungsdatei enthält persönliche Haushalts- und Rechnungsinformationen; sie ist deshalb vertraulich zu behandeln. Beim Wiederherstellen werden die Hauskostentabellen ersetzt. Benutzer, Einstellungen, Dokumentenprüfungen, Aufgaben, Zuordnungsregeln und E-Mail-Verlauf sind im JSON-Export nicht enthalten. Vorher immer ein separates Backup erzeugen.
 

@@ -66,6 +66,29 @@ function gasInfo(i){
  if(i.gas)return '<div class="tiny muted">'+number(i.gas.total_volume_m3)+' m³ ≈ '+number(i.gas.total_energy_kwh)+' kWh</div>';
  return '<div class="tiny muted">Gasumrechnung nicht hinterlegt</div>';
 }
+async function loadSystemStatus(panel){
+  const output=panel.querySelector('[role=status]');
+  const button=panel.querySelector('button');
+  button.disabled=true;
+  button.onclick=()=>loadSystemStatus(panel);
+  try{
+    const {paperless,garlic,docs,mail}=await api('/api/system-status');
+    if(!panel.isConnected)return;
+    const c=docs.counts;
+    const mode=item=>item.running?'läuft':item.automatic?'Automatik an':'pausiert';
+    const stamp=value=>value?' · zuletzt '+new Date(value).toLocaleString('de-DE'):'';
+    const rows=[
+      ['Paperless',!paperless.configured?'nicht eingerichtet':paperless.approved?'freigegeben':'Freigabe fehlt'],
+      ['Garlic',!garlic.configured?'nicht eingerichtet':(garlic.model||'KI')+' · '+(garlic.busy?'beschäftigt':'kein laufender Auftrag')+' · '+garlic.waiting+' wartend'],
+      ['Dokumente',mode(docs)+(c?' · '+c.queued+' wartend · '+c.manual+' zu prüfen · '+c.failed+' fehlgeschlagen':'')+stamp(docs.last)],
+      ['Gmail',!mail.ready||mail.mode==='off'?'nicht aktiv':mode(mail)+(mail.remaining!=null?' · '+mail.remaining+' ausstehend':'')+stamp(mail.last)]
+    ];
+    if(c?.retry_at&&docs.automatic)rows.push(['Erneuter Versuch','ab '+new Date(c.retry_at).toLocaleString('de-DE')]);
+    output.innerHTML=rows.map(([name,value])=>'<p><strong>'+E(name)+'</strong> · '+E(value)+'</p>').join('')+
+      [docs.error,mail.error].filter(Boolean).map(err=>'<div class="notice error">'+E(err)+'</div>').join('');
+  }catch(err){output.textContent=err.message;}
+  finally{button.disabled=false;}
+}
 function dashboard(){
   const costs=Object.entries(report.kinds).sort((a,b)=>b[1]-a[1]);
   const max=Math.max(...costs.map(x=>x[1]),1);
@@ -74,6 +97,7 @@ function dashboard(){
   return page('Alles im Blick','Verbräuche, Kosten und die Verteilung auf Eure Haushalte.',(isAdmin()?'<button class="btn secondary" data-nav="post">Dokumente & Aufgaben</button>':'')+addButton('reading','Zählerstand eintragen')+addButton('invoice','Rechnung erfassen'))+
   (noHouse?`<div class="notice info"><b>Willkommen!</b> Legt zunächst Eure Haushalte an oder ladet fiktive Beispieldaten, um die Anwendung zu erkunden. <button class="btn secondary small" data-demo>Beispieldaten laden</button></div>`:'')+
   (overdue?`<div class="notice error">⚠ <b>Abrechnung unvollständig:</b> ${E(report.warnings[0])} <button class="btn secondary small" data-nav="report">Details ansehen</button></div>`:'')+
+  (isAdmin()?'<section class="card" id="homSystem"><div class="card-head"><h2>Systemstatus</h2><button class="btn secondary small" type="button">Aktualisieren</button></div><div role="status">Status wird geladen …</div></section>':'')+
   remindersCard()+topStats()+`<div class="dashboard-grid"><div class="stack"><section class="card"><div class="card-head"><div><h2>Kosten nach Kategorie</h2><p>Abgerechnete Lieferantenrechnungen ${year}</p></div>${badge('Alle Kosten')}</div>${costs.length?`<div class="bar-chart">${costs.slice(0,7).map(([kind,c])=>`<div class="bar-column"><div class="bar" style="height:${Math.max(4,Math.round(c/max*127))}px" title="${E(kind)} ${currency(c)}"></div><small>${E(kinds[kind]||kind)}</small></div>`).join('')}</div><p class="chart-caption">Basis: Rechnungen mit Periodenende im Jahr ${year}</p>`:empty('▤','Noch keine Kosten','Erfasst Rechnungen, um die Auswertung zu starten.')}</section>
   <section class="card"><div class="card-head"><div><h2>Aktuelle Rechnungen</h2><p>Die letzten erfassten Belege</p></div><button class="btn secondary small" data-nav="invoices">Alle anzeigen</button></div>${table(['Lieferant','Kategorie','Zeitraum','Betrag'],db.invoices.slice(0,5).map(i=>tr([`<b>${E(i.provider)}</b>`,badge(kinds[i.kind]||i.kind,'neutral'),`${dateDE(i.period_start)} – ${dateDE(i.period_end)}`,`<b>${currency(i.amount_cents)}</b>`])),empty('▤','Keine Rechnungen','Erfasst Eure erste Rechnung.'))}</section></div>
   <div class="stack"><section class="card"><div class="card-head"><div><h2>Kosten je Haushalt</h2><p>Aktuelles Abrechnungsjahr</p></div></div>${report.households.length?`<div class="meter-stack">${report.households.map(h=>`<div><div class="split-line"><span class="name">${E(h.name)}</span><span class="value">${currency(h.cost_cents)}</span></div><div class="meter-track" style="margin-top:10px"><span style="width:${report.totals.cost_cents?Math.max(1,Math.round(h.cost_cents/report.totals.cost_cents*100)):0}%"></span></div></div>`).join('')}</div><div class="mini-stat"><span class="muted">Gesamtkosten</span><b>${currency(report.totals.cost_cents)}</b></div>`:empty('⌂','Keine Haushalte','Legt zunächst Wohneinheiten an.')}</section>
@@ -174,7 +198,7 @@ function reportPage(){
   </section>`;
 }
 function forecastPage(){return page('Kostenprognose','Was kostet das Haus in den nächsten Jahren? Szenarien statt erfundener Zukunftspreise.',`<button class="btn primary" data-run-forecast>↻ Prognose berechnen</button>`)+`<div class="forecast-grid"><section class="card"><div class="card-head"><div><h2>Szenarien-Vergleich</h2><p>Jahreskosten auf Basis des Abrechnungsjahres ${year}</p></div></div><div id="forecastChart">${empty('⌁','Prognose berechnen','Wählt rechts Eure Annahmen.')}</div></section><section class="card"><h2>Annahmen einstellen</h2><p class="muted tiny">Preise und Verbrauch lassen sich getrennt verändern.</p><div class="form-fields" style="display:grid;gap:18px;margin-top:20px"><div class="field"><label for="priceGrowth">Preissteigerung pro Jahr (%)</label><input id="priceGrowth" type="number" value="3" step="0.5" min="-50" max="100"></div><div class="field"><label for="consumptionGrowth">Verbrauchsänderung pro Jahr (%)</label><input id="consumptionGrowth" type="number" value="0" step="0.5" min="-50" max="100"></div><div class="field"><label for="forecastHorizon">Zeitraum</label><select id="forecastHorizon"><option value="1">1 Jahr</option><option value="3">3 Jahre</option><option value="5" selected>5 Jahre</option><option value="10">10 Jahre</option></select></div><button class="btn secondary" data-run-forecast>Berechnen</button></div><div class="notice info" style="margin-top:20px">Optimistisch = 2 Prozentpunkte weniger Preissteigerung; pessimistisch = 3 Prozentpunkte mehr. Diese Annahmen sind frei wählbar, keine Marktprognose.</div></section></div><section class="card" style="margin-top:20px"><h2>Voraussichtliche Kosten je Haushalt</h2><div id="forecastTable" style="margin-top:18px">${empty('⌁','Noch keine Berechnung','Prognose oben starten.')}</div></section>`;}
-function backupPage(){return page('Datensicherung','Eure Daten gehören Euch – lokal sichern, wiederherstellen und exportieren.',`<a class="btn primary" href="/api/backup">↓ Vollständiges Backup</a>`)+`<div class="two-col"><section class="card"><h2>Lokale Sicherung herunterladen</h2><p class="muted">Eine JSON-Datei mit Stammdaten, Rechnungen, Zahlungen, Zählerständen und PDF-Belegen als eingebettete Daten. Privat aufbewahren!</p><a class="btn primary" style="margin-top:10px" href="/api/backup">Backup erstellen</a></section><section class="card"><h2>Sicherung wiederherstellen</h2><p class="muted">Achtung: Vorhandene Einträge werden vollständig ersetzt. Zuerst ein eigenes Backup herunterladen.</p><div class="field" style="margin:18px 0"><label for="restoreFile">Hauskosten-Backup (.json)</label><input type="file" id="restoreFile" accept=".json,application/json"></div><button class="btn danger" data-restore>Backup einspielen</button></section></div><div class="notice info" style="margin-top:20px">Standardmäßig ist der Server ausschließlich unter 127.0.0.1 erreichbar. Eure Datenbank liegt im Ordner <code>data</code>; für einen vollständigen manuellen Umzug bei beendetem Server kann auch dieser Ordner gesichert werden.</div>`;}
+function backupPage(){return page('Datensicherung','Eure Daten gehören Euch – lokal sichern, wiederherstellen und exportieren.',`<a class="btn primary" href="/api/backup">↓ Hauskosten als JSON</a>`)+`<div class="two-col"><section class="card"><h2>Lokale Sicherung herunterladen</h2><p class="muted">Eine JSON-Datei mit Stammdaten, Rechnungen, Zahlungen, Zählerständen und PDF-Belegen als eingebettete Daten. Privat aufbewahren!</p><a class="btn primary" style="margin-top:10px" href="/api/backup">Backup erstellen</a></section><section class="card"><h2>Sicherung wiederherstellen</h2><p class="muted">Achtung: Vorhandene Einträge werden vollständig ersetzt. Zuerst ein eigenes Backup herunterladen.</p><div class="field" style="margin:18px 0"><label for="restoreFile">Hauskosten-Backup (.json)</label><input type="file" id="restoreFile" accept=".json,application/json"></div><button class="btn danger" data-restore>Backup einspielen</button></section></div><div class="notice info" style="margin-top:20px"><b>HOM-Vollsicherung</b> · JSON umfasst nur die Hauskosten und Belege bis insgesamt 96 MiB. Für größere Datenbestände und alle lokalen Regeln, Benutzer und Bearbeitungsstände im HOM-Container <code>node src/snapshot.js /sicherung/hom-kopie</code> mit einem neuen Ziel im eingebundenen Sicherungsordner ausführen. Wiederherstellung und Datenschutz siehe README.</div>`;}
 
 function usersPage(){
   if(!isAdmin())return page('Kein Zugriff','Diese Funktion steht nur Administratoren zur Verfügung.');
@@ -500,7 +524,7 @@ async function openDocumentRouting(){
   panel.innerHTML='<form class="admin-form"><label>Paperless-Tag-ID für Mailimporte <input name="mail" type="number" min="1" value="'+E(settings.mail_tag??'')+'"></label>'+
     '<label>Paperless-Tag-ID für Scans <input name="scanner" type="number" min="1" value="'+E(settings.scanner_tag??'')+'"></label>'+
     '<h3>Paperless-Eigentümer</h3><div data-owners></div><button type="button" class="btn secondary" data-add="owner">Eigentümer hinzufügen</button>'+
-    '<h3>Scannerregeln</h3><div data-rules></div><button type="button" class="btn secondary" data-add="rule">Regel hinzufügen</button> '+
+    '<h3>Scannerregeln</h3><p>Hier könnt Ihr auch bestätigte Zuordnungen ändern oder entfernen. Die Änderung gilt nach dem Speichern für künftige Vorschläge.</p><div data-rules></div><button type="button" class="btn secondary" data-add="rule">Regel hinzufügen</button> '+
     '<button type="submit" class="btn primary">Zuordnung speichern</button><p role="status"></p><datalist id="routingPaperlessOwners"></datalist></form>';
   const form=panel.querySelector('form');
   function add(kind,row={}){
@@ -544,6 +568,19 @@ async function renderDocumentCleanup(){
   root.innerHTML=page(title,'Schreibgeschützte Vorschau für Originaldateien mit gleicher Prüfsumme.')+
     '<section class="card" id="duplicateProgress" aria-live="polite">Automatikstatus wird geladen …</section>'+
     '<section class="card" id="duplicatePreview" role="status">Paperless wird nach exakten Duplikaten durchsucht …</section>';
+  root.insertAdjacentHTML('beforeend','<section class="card"><h2>Ähnliche Scans</h2><p>Vergleicht die OCR-Texte der jüngsten 500 freigegebenen Dokumente. Nur zur Sichtprüfung, ohne Papierkorb-Aktion.</p><button id="similarScans" class="btn secondary" type="button">Texte vergleichen</button><div id="similarResults" role="status"></div></section>');
+  const scan=$('similarScans'),results=$('similarResults');
+  scan.onclick=async()=>{
+    scan.disabled=true;
+    results.textContent='OCR-Texte werden verglichen …';
+    try{
+      const {pairs,scanned,eligible,limited}=await api('/api/paperless/similar-scans');
+      results.innerHTML='<p>'+eligible+' von '+scanned+' Texten vergleichbar · '+pairs.length+' mögliche Paare'+(limited?' · Auswahl begrenzt':'')+'</p>'+
+        pairs.map(pair=>'<p>'+pair.percent+' % Textähnlichkeit · '+pair.documents.map(doc=>
+          '<a href="'+E(doc.url)+'" target="_blank" rel="noopener noreferrer">#'+doc.id+' '+E(doc.title)+'</a>').join(' / ')+'</p>').join('');
+    }catch(err){results.textContent=err.message;}
+    finally{scan.disabled=false;}
+  };
   const target=$('duplicatePreview');
   const progress=$('duplicateProgress');
   void refreshDuplicateProgress(progress);
@@ -643,6 +680,7 @@ function render(){
   if(view==='myTasks'&&account?.role==='user'){renderMemberTasks();return;}
   if(view==='ki'&&isAdmin()){renderKiQueue();return;}
   root.innerHTML=({dashboard,households,meters,tariffs,invoices,payments,report:reportPage,forecast:forecastPage,backup:backupPage,users:usersPage,settings:settingsPage,profile:profilePage}[view]||dashboard)();
+  if($('homSystem'))void loadSystemStatus($('homSystem'));
   if(view==='settings'&&isAdmin()){loadReviewAutomation();loadMailTriage();loadWebUpdate();}
   if(view==='forecast')runForecast().catch(e=>notify(e.message,true));
   if(view==='dashboard'&&isAdmin()){
@@ -853,7 +891,7 @@ async function runForecast(){if(view!=='forecast')return;
  const scen=table(['Jahr',...scenarios.map(s=>s.name)],scenarios[0].years.slice(0,horizon).map((y,i)=>tr([`<strong>${y.year}</strong>`,...scenarios.map(s=>currency(s.years[i].total_cents))])));
  $('forecastTable').innerHTML=byHouse+`<h2 style="margin-top:30px">Gesamtszenarien</h2>`+scen;
 }
-async function restoreData(){const file=$('restoreFile')?.files?.[0];if(!file){notify('Bitte eine Sicherungsdatei auswählen.',true);return;}if(file.size>35*1024*1024){notify('Backup zu groß.',true);return;}
+async function restoreData(){const file=$('restoreFile')?.files?.[0];if(!file){notify('Bitte eine Sicherungsdatei auswählen.',true);return;}if(file.size>96*1024*1024){notify('Die JSON-Sicherung überschreitet 96 MiB.',true);return;}
  if(!confirm('ACHTUNG: Alle derzeitigen Daten werden durch die Sicherung ersetzt! Zuvor eigenes Backup heruntergeladen?'))return;
  if(!confirm('Letzte Bestätigung: Datenbank unwiderruflich überschreiben?'))return;
  try{const obj=JSON.parse(await file.text());obj.confirm='RESTORE';await api('/api/restore',{method:'POST',body:JSON.stringify(obj)});notify('Sicherung wiederhergestellt.');await refresh();}catch(e){notify(e.message,true);}}

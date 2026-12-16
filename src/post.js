@@ -332,7 +332,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
         return;
       }
       const reviewPrompts=prompts(),reviewDate=today();
-      const cacheKey=hash({digest,prompts:reviewPrompts,date:reviewDate,model:garlic.model,version:4,ruleKey});
+      const cacheKey=hash({digest,prompts:reviewPrompts,date:reviewDate,model:garlic.model,version:5,ruleKey});
       db.prepare('DELETE FROM post_analysis_parts WHERE scope=? AND document_id=? AND cache_key<>?').run(row.scope,row.id,cacheKey);
       track(null,row.id,'Vollständigen Dokumentinhalt prüfen');
       let result=await analyzeDocument(garlic,input,reviewPrompts,reviewDate,()=>{
@@ -362,6 +362,17 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
       },row.review_priority===2?3:row.review_priority===1?2:0);
       if (!result) return;
       result=rules.apply(activeRules,raw,result);
+      // Preserve overdue debts for review. Never silently discard an unpaid invoice.
+      const historic=task=>task.due&&task.due<reviewDate&&task.kind!=='pay';
+      if(result.actions.some(historic)){
+        result.data.past_deadlines=result.actions.filter(historic);
+        result.actions=result.actions.filter(task=>!historic(task));
+      }
+      if(result.data.cancellation?.due&&result.data.cancellation.due<reviewDate)
+        result.data.cancellation.draft_recommended=false;
+      if(result.payment&&result.data.invoice_date&&result.data.invoice_date.slice(0,4)<reviewDate.slice(0,4)&&
+        (!result.payment.due||result.payment.due<reviewDate))
+        result.issues.push('Altbeleg mit unklarem Zahlungsstand. Bitte vor einer neuen Zahlungsaufgabe prüfen.');
       const confirmed=await paperless.workflowDocument(row.id);
       if (confirmed.modified!==raw.modified||confirmed.content!==content) {
         finish(row,()=>{
@@ -414,11 +425,13 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
         }
         track('errors',row.id,'Prüfung wird später erneut versucht');
         const attempts=row.attempts+1;
-        const review=attempts>=4?'failed':'queued';
+        const transient=['garlic_unreachable','garlic_timeout'].includes(err.code)||
+          err.code==='garlic_http'&&/HTTP (?:429|5\d\d)\b/.test(err.message);
+        const review=!transient&&attempts>=4?'failed':'queued';
         const message=err.status||['configuration','invalid_response','garlic_http','garlic_timeout','garlic_unreachable'].includes(err.code)
           ? err.message : 'Interner Fehler bei der Dokumentenprüfung.';
         db.prepare('UPDATE post_documents SET review=?,issue=?,attempts=?,retry_at=?,lease=NULL,lease_until=NULL,updated=? WHERE scope=? AND id=?')
-          .run(review,message,attempts,Date.now()+(review==='failed'?86400000:30000*2**(attempts-1)),isoNow(),row.scope,row.id);
+          .run(review,message,attempts,Date.now()+(review==='failed'?86400000:30000*2**Math.min(4,attempts-1)),isoNow(),row.scope,row.id);
         event(row.scope,row.id,'HOME',review==='failed'?'failed':'retry',message);
       });
     }
@@ -473,7 +486,13 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
   }
 
   function status() {
-    return {enabled,automatic,human_review:reviewMode,configured:Boolean(scope()),approved:approved(),garlic_ready:garlic.ready,model:garlic.model,
+    const queueCounts=scope()&&approved()?db.prepare(`SELECT
+      COUNT(*) FILTER(WHERE review='queued') AS queued,
+      COUNT(*) FILTER(WHERE review='failed') AS failed,
+      COUNT(*) FILTER(WHERE review='manual') AS manual,
+      MIN(retry_at) FILTER(WHERE review='queued' AND attempts>0) AS retry_at
+      FROM post_documents WHERE scope=? AND visible=1`).get(scope()):null;
+    return {queueCounts,enabled,automatic,human_review:reviewMode,configured:Boolean(scope()),approved:approved(),garlic_ready:garlic.ready,model:garlic.model,
       readable_archive:Boolean(paperless.readableWorkflow),interval_seconds:interval/1000,
       running:Boolean(current),last_sync:lastSync,error:lastError,progress:processingProgress(),activity:garlic.activity?.()};
   }

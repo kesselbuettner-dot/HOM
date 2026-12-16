@@ -258,3 +258,24 @@ test('Posteingang aufräumen überspringt gelesene Newsletter',async t=>{
   assert.equal(triage.status().counts.held,undefined);
   assert.equal(createMailTriage({...options,inboxCleanupOverride:saved}).status().inboxCleanup,true);
 });
+
+test('Gmail gibt die Prüfung nach fehlender oder leerer Passwortdatei wieder frei',async t=>{
+  const db=new DatabaseSync(':memory:');
+  const dir=mkdtempSync(join(tmpdir(),'hom-retry-')),secret=join(dir,'password');
+  t.after(()=>{db.close();rmSync(dir,{recursive:true,force:true});});
+  let connections=0;
+  const mail=createMailTriage({db,garlic:{ready:true},config:{HOM_MAIL_MODE:'preview',
+    HOM_MAIL_USER:'test@example.invalid',HOM_MAIL_PASSWORD_FILE:secret},
+    connect:async()=>{connections++;return {capabilities:new Set(['X-GM-EXT-1']),close(){},
+      mailbox:{uidValidity:1n},getMailboxLock:async()=>({release(){}}),search:async()=>[]};}});
+  for(const value of [null,'','synthetic']){
+    if(value!==null)writeFileSync(secret,value);
+    const run=mail.sync();
+    assert.equal(mail.sync(),run);
+    await run;
+    assert.equal(mail.status().running,false);
+    if(!value)assert.match(mail.status().lastError,/Passwortdatei/);
+  }
+  assert.equal(connections,1);
+  assert.equal(mail.status().lastError,null);
+});

@@ -323,7 +323,7 @@ function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,p
   function sync(){
     if (!ready||!activated||running) return running;
     const tidyInbox=mode==='quarantine'&&inboxCleanup;
-    running=(async()=>{
+    running=Promise.resolve().then(async()=>{
       let client;
       let stage='Die Gmail-App-Passwortdatei ist leer oder nicht lesbar.';
       try {
@@ -368,7 +368,6 @@ function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,p
       } finally {
         if (client) client.close();
         lastRun=new Date(clock()).toISOString();
-        running=null;
         const ruleState=mailRules.status();
         if((fullSince||timer&&automatic)&&!lastError&&ruleState.rules.enabled&&ruleState.progress?.remaining>0){
           clearTimeout(backlogTimer);
@@ -376,7 +375,7 @@ function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,p
           backlogTimer.unref();
         }
       }
-    })();
+    }).finally(()=>{running=null;});
     return running;
   }
 

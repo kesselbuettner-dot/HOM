@@ -150,9 +150,10 @@ function validate(table,v) {
  default:fail('Unbekannter Datentyp.');
  }
 }
+const backupLimit=96*1024*1024;
 function parseBody(req,limit=8*1024*1024){return new Promise((resolve,reject)=>{
-  const chunks=[];let total=0;req.on('data',chunk=>{total+=chunk.length;if(total>limit){reject(Object.assign(new Error('Datei oder Anfrage zu groß (8 MB).'),{status:413}));req.destroy();}else chunks.push(chunk);});
-  req.on('end',()=>{try{resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')||'{}'));}catch(e){reject(Object.assign(new Error('Ungültige JSON-Eingabe.'),{status:400}));}});req.on('error',reject);
+  const chunks=[];let total=0;req.on('data',chunk=>{total+=chunk.length;if(total>limit){reject(Object.assign(new Error('Datei oder Anfrage zu groß (maximal '+limit/1024/1024+' MiB).'),{status:413}));chunks.length=0;}else chunks.push(chunk);});
+  req.on('end',()=>{if(total>limit)return;try{resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')||'{}'));}catch(e){reject(Object.assign(new Error('Ungültige JSON-Eingabe.'),{status:400}));}});req.on('error',reject);
 });}
 const correspondence=createCorrespondence({db,atomic});
 const automationKeys={documents:'post_automatic',gmail:'mail_triage_automatic'};
@@ -311,6 +312,17 @@ async function handle(req,res){
        }
        fail('Methode nicht erlaubt.',405);
      }
+     if(req.method==='GET'&&p==='/api/system-status'){
+       if(user?.role!=='admin')fail('Nur für Administratoren.',403);
+       const docs=post.status(),mail=mailTriage.status();
+       return send(res,200,{
+         paperless:{configured:paperless.status().configured,approved:docs.approved},
+         garlic:{configured:docs.garlic_ready,model:docs.model,busy:Boolean(docs.activity?.active),waiting:docs.activity?.waiting||0},
+         docs:{running:docs.running,automatic:docs.automatic,error:docs.error,counts:docs.queueCounts,last:docs.last_sync},
+         mail:{ready:mail.ready,mode:mail.mode,running:mail.running,automatic:mail.automatic,error:mail.lastError,
+           remaining:mail.mailRules?.progress?.remaining,last:mail.lastRun}
+       });
+     }
      if (p==='/api/review-automation') {
        if (!auth.enabled||user?.role!=='admin') fail('Nur Administratoren dürfen die Prüfautomatik ändern.',403);
        if (req.method==='GET') return send(res,200,reviewAutomation());
@@ -412,6 +424,11 @@ async function handle(req,res){
        if(!auth.enabled||user?.role!=='admin')fail('Nur Administratoren dürfen den Aufräumfortschritt sehen.',403);
        return send(res,200,{automatic:paperless.automaticDuplicateTrash,approved:paperlessApproved(),
          current:duplicateCleanupCurrent,last:duplicateCleanupLast});
+     }
+     if(req.method==='GET'&&p==='/api/paperless/similar-scans'){
+       if(!auth.enabled||user?.role!=='admin')fail('Nur Administratoren dürfen ähnliche Scans prüfen.',403);
+       requirePaperlessApproval();
+       return send(res,200,await paperless.similarScans());
      }
      if(req.method==='GET'&&p==='/api/paperless/duplicate-preview'){
        if(!auth.enabled||user?.role!=='admin')fail('Nur Administratoren dürfen die Aufräumvorschau öffnen.',403);
@@ -587,12 +604,24 @@ async function handle(req,res){
      }
      if(req.method==='GET'&&p==='/api/backup'){
        const tables=snapshot();const files={};
-       for(const inv of tables.invoices)if(inv.attachment_file){const filepath=path.join(dataPath,'attachments',path.basename(inv.attachment_file));if(!fs.existsSync(filepath))fail('Rechnungsanhang fehlt. Sicherung unvollständig.',409);files[inv.attachment_file]=fs.readFileSync(filepath).toString('base64');}
-       return download(res,`Hauskosten-Backup-${new Date().toISOString().slice(0,10)}.json`,Buffer.from(JSON.stringify({format:'hauskosten-backup-v1',created:new Date().toISOString(),tables,files},null,2)),'application/json; charset=utf-8');
+       if(Object.values(tables).some(rows=>rows.length>30000))
+         fail('Über 30.000 Einträge pro Tabelle. Bitte die HOM-Vollsicherung verwenden.',413);
+       let bytes=0;
+       for(const inv of tables.invoices)if(inv.attachment_file){
+         const filepath=path.join(dataPath,'attachments',path.basename(inv.attachment_file));
+         if(!fs.existsSync(filepath))fail('Rechnungsanhang fehlt. Sicherung unvollständig.',409);
+         if(Object.hasOwn(files,inv.attachment_file))continue;
+         bytes+=4*Math.ceil(fs.statSync(filepath).size/3);
+         if(bytes>backupLimit)fail('Bitte die HOM-Vollsicherung verwenden. Die PDF-Anhänge überschreiten das JSON-Limit.',413);
+         files[inv.attachment_file]=fs.readFileSync(filepath).toString('base64');
+       }
+       const backup=Buffer.from(JSON.stringify({format:'hauskosten-backup-v1',created:new Date().toISOString(),tables,files}));
+       if(backup.length+1024>backupLimit)fail('JSON-Sicherung zu groß. Bitte die HOM-Vollsicherung verwenden.',413);
+       return download(res,`Hauskosten-Backup-${new Date().toISOString().slice(0,10)}.json`,backup,'application/json; charset=utf-8');
      }
      if(req.method==='POST'&&p==='/api/demo') {demo();return send(res,201,{ok:true});}
      if(req.method==='POST'&&p==='/api/restore'){
-       const body=await parseBody(req,40*1024*1024);
+       const body=await parseBody(req,backupLimit);
        if(body.confirm!=='RESTORE'||body.format!=='hauskosten-backup-v1'||!body.tables||!body.files)fail('Ungültiges Sicherungsformat oder Bestätigung.');
        // Auch ältere Sicherungen ohne Anbieter-Abschläge bleiben wiederherstellbar.
        if(!body.tables.standing_orders)body.tables.standing_orders=[];

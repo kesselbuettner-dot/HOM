@@ -35,7 +35,9 @@ test('Garlic: OCR-Belege und Form der Analyse werden validiert',()=>{
   date.actions[0].due='2026-12-18'; // Exists in the document, but belongs to the other action.
   assert.match(validate(date,text).issues.join(' '),/Datum/);
   const autopay={...invoice(),action_required:false,payment:null,actions:[],no_action_evidence:'Der Betrag wird per Lastschrift eingezogen.'};
-  assert.deepEqual(validate(autopay,text+' '+autopay.no_action_evidence).issues,[]);
+  assert.match(validate(autopay,text+' '+autopay.no_action_evidence).issues.join(' '),/widersprüchlich/);
+  const debitOnly={...autopay,payment_status_evidence:autopay.no_action_evidence};
+  assert.deepEqual(validate(debitOnly,text.replace(quote,autopay.no_action_evidence)).issues,[]);
   assert.match(validate(autopay,text).issues.join(' '),/Zahlungsbedarf/);
   assert.throws(()=>validate({type:'invoice',actions:[]},text),{code:'invalid_response'});
   assert.equal(createGarlic({HOM_GARLIC_URL:'https://external.example',HOM_GARLIC_API_KEY:'test'}).ready,false);
@@ -85,7 +87,8 @@ test('Garlic: relative Zahlungsfrist bleibt ein Originalzitat ohne Kalenderdatum
   raw.action_required=false;
   raw.actions=[];
   assert.equal(validate(raw,content+'\n'+debit).data.invoice_facts.payment_due,null);
-  assert.equal(validate(raw,content+'\n'+debit).data.invoice_facts.payment_status.value,'direct_debit');
+  assert.equal(validate(raw,content+'\n'+debit).data.invoice_facts.payment_status.value,'unknown');
+  assert.equal(validate(raw,text.replace(quote,debit)).data.invoice_facts.payment_status.value,'direct_debit');
 });
 
 test('Garlic meldet aktiven Auftrag, Abschnitt und wartende Gmail-Prüfung',async()=>{
@@ -390,6 +393,12 @@ test('HOM-Dokumentenworkflow über HTTP mit Paperless und Garlic',async t=>{
   unhealthy=true;
   const result=await sync();
   assert.equal(result.counts.all,4);
+  const status=await call('/api/system-status');
+  assert.equal(status.status,200);
+  assert.equal(status.data.paperless.approved,true);
+  assert.equal(status.data.garlic.model,'test-model-id');
+  assert.equal(typeof status.data.docs.counts.queued,'number');
+  assert.doesNotMatch(JSON.stringify(status.data),/test-paperless|test-garlic/);
   assert.equal(result.counts.payments,2);
   const actionable=(await call('/api/post?filter=actionable')).data.items.map(item=>item.id);
   assert.deepEqual((await call('/api/post/review-batch')).data.ids,actionable);
@@ -609,4 +618,45 @@ test('Nur ausdrücklich bestätigte aktuelle Scannerzuordnungen werden gelernt',
   await workflow.change(1,{action:'retry'},'admin');
   assert.equal((await workflow.detail(1)).routing.learning,undefined);
   await assert.rejects(workflow.assignDocument(1,{...input,remember:true},'admin'),{status:409});
+});
+
+test('Kurzes KI-Zitat unterschlägt Bedingung, Anzahlung oder Restforderung',()=>{
+  for(const note of ['Anzahlung bereits bezahlt. Restbetrag noch zu zahlen 150,00 EUR.',
+    'Falls bereits bezahlt, ignorieren Sie dieses Schreiben.',
+    'Bereits bezahlt. Offener Betrag 25,00 EUR.','Noch nicht bereits bezahlt.']){
+    const raw={...invoice(),action_required:false,payment:null,actions:[],payment_status:'paid',
+      payment_status_evidence:'bereits bezahlt',no_action_evidence:'bereits bezahlt'};
+    const result=validate(raw,text.replace(quote,note));
+    assert.equal(result.data.invoice_facts.payment_status.value,'unknown');
+    assert.match(result.issues.join(' '),/widersprüchlich/);
+    assert.equal(result.payment,null);
+  }
+});
+
+test('Garlic erholt sich nach fünf Ausfällen und Altbelege erzeugen keine automatischen Zahlungsaufgaben',async t=>{
+  const db=new(require('node:sqlite').DatabaseSync)(':memory:');
+  t.after(()=>db.close());
+  const content=text.replaceAll('2026','2019');
+  const doc={id:1,title:'Rechnung',created:'2019-12-01',modified:'1',content,correspondent:null,document_type:null};
+  let failures=5;
+  const workflow=require('../src/post').createWorkflow({db,atomic:fn=>fn(),approved:()=>true,config:{HOM_POST_ENABLED:'1'},
+    paperless:{workflowScope:()=> 'old',workflowPage:async()=>({documents:[doc],next:null}),
+      workflowDocument:async()=>doc,applyInvoiceMetadata:async d=>d},
+    garlic:{ready:true,model:'fixture',async analyze(){
+      if(failures-->0)throw Object.assign(new Error('Garlic ist zurzeit nicht erreichbar.'),{code:'garlic_unreachable'});
+      return JSON.parse(JSON.stringify(invoice()).replaceAll('2026','2019'));
+    }}});
+  for(let i=0;i<5;i++){
+    await workflow.sync();
+    const counts=workflow.status().queueCounts;
+    assert.equal(counts.queued,1);
+    assert.ok(counts.retry_at>Date.now()&&counts.retry_at<=Date.now()+480000);
+    db.exec('UPDATE post_documents SET retry_at=0');
+  }
+  await workflow.sync();
+  const row=db.prepare('SELECT * FROM post_documents').get();
+  assert.match(row.issue,/Altbeleg/);
+  assert.equal(row.review,'manual');
+  assert.equal(JSON.parse(row.analysis).past_deadlines[0].kind,'submit');
+  assert.equal(db.prepare('SELECT count(*) n FROM post_tasks').get().n,0);
 });
