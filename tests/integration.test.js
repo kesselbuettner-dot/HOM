@@ -42,5 +42,9 @@ test('HTTP-API, CRUD, Prognose, PDF, XLSX und Backup',async()=>{
   x=await request(`/api/households/${idA}`,'DELETE');assert.equal(x.res.status,400); // payment references household
   x=await request(`/api/invoices/${inv}`,'DELETE');assert.equal(x.res.status,200);
   x=await request('/api/report?year=2026');assert.equal(x.data.totals.cost_cents,0);
- }finally{await new Promise(resolve=>server.close(resolve));fs.rmSync(testDir,{recursive:true,force:true});}
+ }finally{
+   await new Promise(resolve=>server.close(resolve));
+   require('../src/db').db.close();
+   fs.rmSync(testDir,{recursive:true,force:true});
+ }
 });

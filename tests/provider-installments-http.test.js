@@ -9,7 +9,11 @@ delete process.env.HOM_PASSWORD_HASH;
 const {server}=require('../server');
 test('HTTP: Internetvertrag, monatliche Anbieter-Abschläge, Erhöhung und Sicherung',async t=>{
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
- t.after(async()=>{await new Promise(resolve=>server.close(resolve));fs.rmSync(dir,{recursive:true,force:true});});
+ t.after(async()=>{
+   await new Promise(resolve=>server.close(resolve));
+   require('../src/db').db.close();
+   fs.rmSync(dir,{recursive:true,force:true});
+ });
  const base='http://127.0.0.1:'+server.address().port;
  async function req(endpoint,method='GET',data){
   const res=await fetch(base+endpoint,{method,headers:{'Content-Type':'application/json'},body:data?JSON.stringify(data):undefined});

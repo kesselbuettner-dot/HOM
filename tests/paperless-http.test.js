@@ -24,7 +24,12 @@ test('HOM: Paperless-Suche und Belegverknüpfung prüfen Freigabe bei jedem Zugr
  delete process.env.HOM_PASSWORD_HASH;
  const {server}=require('../server');
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
- t.after(async()=>{await new Promise(resolve=>server.close(resolve));await new Promise(resolve=>upstream.close(resolve));fs.rmSync(dir,{recursive:true,force:true});});
+ t.after(async()=>{
+   await new Promise(resolve=>server.close(resolve));
+   await new Promise(resolve=>upstream.close(resolve));
+   require('../src/db').db.close();
+   fs.rmSync(dir,{recursive:true,force:true});
+ });
  const base='http://127.0.0.1:'+server.address().port;
  async function call(url,method='GET',body){
   const r=await fetch(base+url,{method,headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined});

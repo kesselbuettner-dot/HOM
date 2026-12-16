@@ -67,7 +67,6 @@ async function request(workflow,id,choice,task_types=[],write_metadata=false) {
 
 test('Additive Migration einer Datenkopie erhält Altentscheidungen, offene Aufgaben und bestätigte Zahlungen',async t=>{
   const dir=mkdtempSync(join(tmpdir(),'hom-review-migration-'));
-  t.after(()=>rmSync(dir,{recursive:true,force:true}));
   const original=join(dir,'alt.sqlite'),copy=join(dir,'kopie.sqlite');
   const previous=new DatabaseSync(original);
   previous.exec(`
@@ -85,7 +84,7 @@ test('Additive Migration einer Datenkopie erhält Altentscheidungen, offene Aufg
   previous.close();
   copyFileSync(original,copy);
   const db=new DatabaseSync(copy);
-  t.after(()=>db.close());
+  t.after(()=>{db.close();rmSync(dir,{recursive:true,force:true});});
   const docs=new Map([[1,doc(1)],[2,doc(2)]]);
   const {workflow}=fixture(db,docs);
   await workflow.sync();
@@ -141,10 +140,9 @@ test('Prüfstapel speichert Entscheidungen atomar, prüft Original und lässt ex
 
 test('KI-Auftrag überlebt Neustart und unklare Gmail-Antwort ohne Duplikate oder unbestätigten Versand',async t=>{
   const dir=mkdtempSync(join(tmpdir(),'hom-jobs-'));
-  t.after(()=>rmSync(dir,{recursive:true,force:true}));
   const file=join(dir,'hom.sqlite');
   let db=new DatabaseSync(file);
-  t.after(()=>db.close());
+  t.after(()=>{if(db.isOpen)db.close();rmSync(dir,{recursive:true,force:true});});
   const docs=new Map([[1,doc(1)]]);
   const first=fixture(db,docs);
   await first.workflow.sync();

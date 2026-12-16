@@ -109,7 +109,8 @@ function postActivityCard(state){
 }
 const jobStates={running:'Läuft',waiting:'Wartet',retry:'Wiederholung geplant',done:'Abgeschlossen',failed:'Fehlgeschlagen'};
 function postJobTable(jobs){
-  return table(['Auftrag','Fortschritt','Gesamtdauer','Token/s · HOM berechnet','Token/s · Garlic-Generierung'],jobs.map(job=>{
+  const headers=['Auftrag','Fortschritt','Gesamtdauer','Token/s · HOM berechnet','Token/s · Garlic-Generierung'];
+  return table(headers,jobs.map(job=>{
     const section=job.section;
     const finished=job.status==='done';
     const percent=section&&(job.status==='running'||finished)
@@ -128,7 +129,7 @@ function postJobTable(jobs){
       E(job.status==='retry'?postTime(new Date(job.retry_at).toISOString()):runtime),
       requestRate==null?'–':'<span title="Antwort-Tokens geteilt durch die Dauer der gesamten Garlic-Anfrage">'+E(number(requestRate))+'</span>',
       generationRate==null?'–':E(number(generationRate))
-    ]);
+    ],headers);
   }),'<p class="muted">Keine Aufträge in dieser Ansicht.</p>');
 }
 
@@ -209,6 +210,7 @@ function postOverview(model){
   const tabs=Object.entries(postSections).filter(([key])=>key!=='human'||state.human_review).map(([key,label])=>
     '<button class="post-tab" type="button" aria-pressed="'+(key===postFilter)+'" data-post-command="filter" data-post-value="'+key+'">'+
     E(label)+' <span>'+Number(counts[key]||0)+'</span></button>').join('');
+  const headers=['Dokument','Prüfung','Vorgänge','Zahlung / Fälligkeit',''];
   const rows=items.map(item=>{
     const tasks=postRelevantTasks(item);
     const cancellation=item.analysis?.type==='invoice'?null:item.analysis?.cancellation;
@@ -225,7 +227,7 @@ function postOverview(model){
           ' <span class="muted tiny">'+(cancellation.due?postDue(cancellation.due,today):'Termin offen')+'</span></div>':''),
       item.payment&&!item.paid_at&&item.review==='passed'?'<strong>'+E(postMoney(item.payment))+'</strong><div class="tiny muted">'+postDue(item.payment.due,today)+'</div>':'–',
       postButton('Öffnen','open',item.id)
-    ]);
+    ],headers);
   });
   const pages=Math.max(1,Math.ceil(total/25));
   const pager=pages>1?'<div class="post-pager">'+(postPage>1?postButton('Zurück','page',postPage-1):'')+
@@ -234,8 +236,8 @@ function postOverview(model){
     ?'Fristen und Vorgänge für alle Dokumente, die das Paperless-Lesekonto abrufen darf.'
     :'Posteingang, offene Vorgänge und Fristen.',actions)+
     '<div id="postActivity">'+postActivityCard(state)+'</div>'+
-    (configured?'<nav class="post-tabs" aria-label="Posteingangsfilter">'+tabs+'</nav><section class="card post-table">'+
-      table(['Dokument','Prüfung','Vorgänge','Zahlung / Fälligkeit',''],rows,empty('◇','Hier ist alles frei','In dieser Ansicht liegen keine Einträge vor.'))+
+    (configured?'<nav class="post-tabs" aria-label="Posteingangsfilter">'+tabs+'</nav><section class="card post-table post-inbox">'+
+      table(headers,rows,empty('◇','Hier ist alles frei','In dieser Ansicht liegen keine Einträge vor.'))+
       pager+'</section>':'');
 }
 function postCancellation(info){
@@ -554,7 +556,7 @@ async function renderPost(loading=true){
     const model=await api(routes[postMode]);
     if (view!=='post'||request!==postRequest) return;
     // Avoid losing keyboard focus during a background refresh.
-    if (loading||!root.contains(document.activeElement)) {
+    if (loading||document.activeElement===root||!root.contains(document.activeElement)) {
       const render={prompts:postPrompts,rules:postRules,ai:postAiTasks,detail:postDetail,overview:postOverview};
       root.innerHTML=render[postMode](model);
     } else if (postMode==='overview'&&$('postActivity')) {

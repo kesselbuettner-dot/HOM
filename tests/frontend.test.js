@@ -7,9 +7,56 @@ function pageRender(){
  vm.runInContext(`db={households:[{id:1,name:'EG',area_m2:72,occupants:2,active:1}],meters:[],readings:[],tariffs:[],invoices:[],payments:[]};report={year:2026,households:[{id:1,name:'EG',area_m2:72,occupants:2,cost_cents:9800,paid_cents:9000,balance_cents:800,by_kind:{strom:9800}}],invoices:[],warnings:[],totals:{cost_cents:9800,paid_cents:9000,balance_cents:800},kinds:{strom:9800}};year=2026;`,ctx);
  return ctx;
 }
+test('Menü und Dokumentfunktionen sind vor dem ersten Abruf der Startseite geladen',()=>{
+ const html=fs.readFileSync(path.join(__dirname,'..','public','index.html'),'utf8');
+ const order=[...html.matchAll(/<script src="\/(.*?)" defer>/g)].map(m=>m[1]);
+ for(const dependency of ['navigation.js','post-ui.js']){
+   assert.ok(order.includes(dependency)&&order.indexOf(dependency)<order.indexOf('app.js'));
+ }
+});
+
 test('Dashboard und Jahresabrechnung erzeugen die erwarteten HTML-Ansichten',()=>{
  const ctx=pageRender();const dashboard=vm.runInContext('dashboard()',ctx);const report=vm.runInContext('reportPage()',ctx);assert.match(dashboard,/Alles im Blick/);assert.match(dashboard,/EG/);assert.match(report,/Jahresabrechnung/);assert.match(report,/\bPDF\b/);assert.match(report,/Excel/);
 });
+test('Übersicht zeigt alle Kategorien, verlinkt Kennzahlen und nennt einen ausgeglichenen Saldo',()=>{
+ const ctx=pageRender();
+ const html=vm.runInContext(`
+   report.kinds={gas:8000,strom:7000,wasser:6000,abwasser:5000,heizung:4000,muell:3000,internet:2000,versicherung:1000};
+   report.totals.balance_cents=0;
+   dashboard()`,ctx);
+ assert.match(html,/Versicherung/);
+ assert.match(html,/Ausgeglichen/);
+ for(const name of ['invoices','payments','report','households'])
+   assert.ok(html.includes('class="card stat" data-nav="'+name+'"'));
+});
+
+test('Einstellungsbereiche haben eindeutige Ziele und laden den Updatebereich zuerst',()=>{
+ const ctx=pageRender();
+ const html=vm.runInContext("account={role:'admin'};settingsPage()",ctx);
+ const areas=[...html.matchAll(/aria-controls="(area-[a-z]+)"/g)].map(m=>m[1]);
+ assert.equal(new Set(areas).size,5);
+ for(const id of areas)assert.equal(html.split('id="'+id+'"').length,2);
+ assert.match(html,/id="area-house"><section [^>]+id="webUpdate"/);
+ assert.match(html,/id="area-routing" hidden>/);
+ assert.doesNotMatch(vm.runInContext("account.role='user';settingsPage()",ctx),/data-area|webUpdate/);
+});
+
+test('Mobile KI- und Dokumentansicht behalten Überschriften, beide Raten und die Aktion zum Öffnen',()=>{
+ const ctx=pageRender();
+ ctx.document.addEventListener=()=>{};
+ vm.runInContext(fs.readFileSync(path.join(__dirname,'..','public','post-ui.js'),'utf8'),ctx);
+ const html=vm.runInContext(`postOverview({
+   state:{enabled:true,configured:true,approved:true,garlic_ready:true,
+     preview:[{kind:'document',status:'done',duration_ms:54000,request_tokens_per_second:4.372,generation_tokens_per_second:8.7}]},
+   counts:{actionable:1},items:[{id:7,title:'Beleg <A>',review:'manual',tasks:[]}],total:1
+ })`,ctx);
+ assert.match(html,/data-title="Gesamtdauer">54 s/);
+ assert.match(html,/data-title="Token\/s · HOM berechnet"><span [^>]+>4,372/);
+ assert.match(html,/data-title="Token\/s · Garlic-Generierung">8,7/);
+ assert.match(html,/data-title="Dokument"><strong>Beleg &lt;A&gt;/);
+ assert.match(html,/data-post-command="open" data-post-value="7"/);
+});
+
 test('Benutzerformular sendet neue und bearbeitete Konten über die API',async()=>{
  const ctx=pageRender(),listeners={},calls=[];
  ctx.document={getElementById:()=>({add(){},addEventListener(){}}),addEventListener:(type,fn)=>{listeners[type]=fn;}};

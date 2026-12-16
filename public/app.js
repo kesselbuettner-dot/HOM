@@ -10,6 +10,7 @@ const methods={meter:'Nach Unterzählern',area:'Wohnfläche',persons:'Personen',
 const labels={dashboard:'Übersicht',households:'Haushalte',meters:'Zähler & Stände',tariffs:'Tarife',invoices:'Rechnungen',payments:'Abschläge',report:'Jahresabrechnung',forecast:'Kostenprognose',backup:'Datensicherung',users:'Benutzerverwaltung',settings:'Hauseinstellungen',profile:'Mein Konto',post:'Dokumente & Aufgaben'};
 const KindsOptions=Object.entries(kinds).map(([value,label])=>({value,label}));
 labels.ki='KI-Warteschlange';
+labels.documentCleanup='Dokumente aufräumen';
 labels.myTasks='Meine Aufgaben';
 let db={households:[],meters:[],readings:[],tariffs:[],invoices:[],payments:[],standing_orders:[],provider_installments:[]},report=null;
 let account=null, houseTitle='Villa Kunterbunt', users=[];
@@ -29,21 +30,52 @@ function updateHouseShell(){
   $('navMyTasks').hidden=account?.role!=='user';
   refreshPostBadge();
   $('navKi').hidden=!isAdmin();
+  $('shortPost').hidden=$('navPost').hidden;
+  $('shortTasks').hidden=$('navMyTasks').hidden;
+  menu.filter();
   document.title=houseTitle+' · Hauskosten-Manager';
 }
 async function loadUsers(){const response=await api('/api/users');users=response.users;}
 async function refresh(){try{const [data,result,session]=await Promise.all([api('/api/state'),api(`/api/report?year=${year}`),api('/api/auth/me')]);db=data;report=result;account=session.user;houseTitle=session.house_title||'Villa Kunterbunt';if(view==='users'&&isAdmin())await loadUsers();updateHouseShell();render();}catch(err){notify(err.message,true);root.innerHTML=`<div class="notice error">${E(err.message)}</div>`;}}
-function go(name){if((name==='users'||name==='settings'||name==='post')&&!isAdmin()){notify('Nur Administratoren.',true);return;}view=name;document.querySelectorAll('[data-nav]').forEach(b=>b.classList.toggle('active',b.dataset.nav===name));$('crumbLabel').textContent=labels[name];$('sidebar').classList.remove('open');if(name==='users')loadUsers().then(render).catch(e=>notify(e.message,true));else render();window.scrollTo({top:0,behavior:'instant'});}
+function go(name){
+  if(!account||!Object.hasOwn(labels,name))return;
+  if(['users','settings','post','ki','documentCleanup'].includes(name)&&!isAdmin()){
+    notify('Nur Administratoren.',true);return;
+  }
+  if(name==='myTasks'&&account.role!=='user')return;
+  const area=name==='settings' && menu.destination;
+  const keepForm=view==='settings'&&name==='settings'&&root.querySelector('.settings-menu');
+  view=name;
+  menu.select(name);
+  $('crumbLabel').textContent=labels[name];
+  if(name==='users')loadUsers().then(()=>{if(view==='users')render();}).catch(e=>notify(e.message,true));
+  else if(!keepForm)render();
+  if(area)root.querySelector('[data-area="'+area+'"]')?.click();
+  window.scrollTo({top:0,behavior:'instant'});
+}
 function page(title,subtitle,actions=''){return `<div class="page-head"><div><div class="eyebrow">${E(houseTitle)} · ${year}</div><h1>${title}</h1><p>${subtitle}</p></div><div class="head-actions">${actions}</div></div>`;}
 function addButton(type,label='Neuer Eintrag'){return `<button class="btn primary" data-add="${type}">＋ ${E(label)}</button>`;}
 function empty(icon,title,detail,button=''){return `<div class="empty"><div class="empty-icon">${icon}</div><h3>${title}</h3><p>${detail}</p>${button}</div>`;}
 function table(head,rows,none){return rows.length?`<div class="table-wrap"><table class="data-table"><thead><tr>${head.map(h=>`<th>${E(h)}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`:(none||empty('◇','Noch keine Einträge','Mit „Neuer Eintrag“ beginnen.'));}
-function tr(cells){return `<tr>${cells.map(c=>`<td>${c}</td>`).join('')}</tr>`;}
+function tr(cells,headers){
+  return '<tr>'+cells.map((c,i)=>'<td'+(headers?.[i]?' data-title="'+E(headers[i])+'"':'')+'>'+c+'</td>').join('')+'</tr>';
+}
 function badge(label,kind=''){return `<span class="pill ${kind}">${E(label)}</span>`;}
 function editBtn(type,id){return `<button class="btn secondary small" data-edit="${type}" data-id="${id}">Bearbeiten</button>`;}
 function delBtn(type,id){return `<button class="btn danger small" data-del="${type}" data-id="${id}" title="Diesen Eintrag löschen">Löschen</button>`;}
-function topStats(){const m=report.totals;return `<div class="stat-grid">
-  ${[["Abgerechnete Kosten",currency(m.cost_cents),'▤',`Rechnungen im Jahr ${year}`],["Erhaltene Abschläge",currency(m.paid_cents),'◎','Gebuchte Zahlungen'],["Offener Saldo",currency(m.balance_cents),'↗',m.balance_cents>=0?'Noch auszugleichen':'Guthaben'],["Haushalte",String(db.households.filter(h=>h.active).length),'⌂','Aktive Wohneinheiten']].map(s=>`<div class="card stat"><div class="stat-icon">${s[2]}</div><div class="stat-label">${s[0]}</div><div class="stat-value">${s[1]}</div><div class="stat-meta">${s[3]}</div></div>`).join('')}</div>`;}
+function topStats(){
+  const m=report.totals;
+  const stats=[
+    ['Abgerechnete Kosten',currency(m.cost_cents),'invoices','Rechnungen im Jahr '+year],
+    ['Erhaltene Abschläge',currency(m.paid_cents),'payments','Gebuchte Zahlungen'],
+    ['Offener Saldo',currency(m.balance_cents),'report',m.balance_cents===0?'Ausgeglichen':m.balance_cents>0?'Noch auszugleichen':'Guthaben'],
+    ['Haushalte',String(db.households.filter(h=>h.active).length),'households','Aktive Wohneinheiten']
+  ];
+  return '<div class="stat-grid">'+stats.map(([label,value,dest,detail])=>
+    '<button class="card stat" data-nav="'+dest+'"><span class="stat-label">'+label+'</span>'+
+    '<span class="stat-value">'+value+'</span><span class="stat-meta">'+detail+
+    '<svg class="symbol" aria-hidden="true"><use href="#i-'+dest+'"/></svg></span></button>').join('')+'</div>';
+}
 function dateDiffDays(a,b){
  return Math.round((Date.parse(a+'T00:00:00Z')-Date.parse(b+'T00:00:00Z'))/86400000);
 }
@@ -84,7 +116,7 @@ async function loadSystemStatus(panel){
       ['Gmail',!mail.ready||mail.mode==='off'?'nicht aktiv':mode(mail)+(mail.remaining!=null?' · '+mail.remaining+' ausstehend':'')+stamp(mail.last)]
     ];
     if(c?.retry_at&&docs.automatic)rows.push(['Erneuter Versuch','ab '+new Date(c.retry_at).toLocaleString('de-DE')]);
-    output.innerHTML=rows.map(([name,value])=>'<p><strong>'+E(name)+'</strong> · '+E(value)+'</p>').join('')+
+    output.innerHTML=rows.map(([name,value])=>'<p><strong>'+E(name)+'</strong> '+E(value)+'</p>').join('')+
       [docs.error,mail.error].filter(Boolean).map(err=>'<div class="notice error">'+E(err)+'</div>').join('');
   }catch(err){output.textContent=err.message;}
   finally{button.disabled=false;}
@@ -97,11 +129,17 @@ function dashboard(){
   return page('Alles im Blick','Verbräuche, Kosten und die Verteilung auf Eure Haushalte.',(isAdmin()?'<button class="btn secondary" data-nav="post">Dokumente & Aufgaben</button>':'')+addButton('reading','Zählerstand eintragen')+addButton('invoice','Rechnung erfassen'))+
   (noHouse?`<div class="notice info"><b>Willkommen!</b> Legt zunächst Eure Haushalte an oder ladet fiktive Beispieldaten, um die Anwendung zu erkunden. <button class="btn secondary small" data-demo>Beispieldaten laden</button></div>`:'')+
   (overdue?`<div class="notice error">⚠ <b>Abrechnung unvollständig:</b> ${E(report.warnings[0])} <button class="btn secondary small" data-nav="report">Details ansehen</button></div>`:'')+
+  topStats()+remindersCard()+
   (isAdmin()?'<section class="card" id="homSystem"><div class="card-head"><h2>Systemstatus</h2><button class="btn secondary small" type="button">Aktualisieren</button></div><div role="status">Status wird geladen …</div></section>':'')+
-  remindersCard()+topStats()+`<div class="dashboard-grid"><div class="stack"><section class="card"><div class="card-head"><div><h2>Kosten nach Kategorie</h2><p>Abgerechnete Lieferantenrechnungen ${year}</p></div>${badge('Alle Kosten')}</div>${costs.length?`<div class="bar-chart">${costs.slice(0,7).map(([kind,c])=>`<div class="bar-column"><div class="bar" style="height:${Math.max(4,Math.round(c/max*127))}px" title="${E(kind)} ${currency(c)}"></div><small>${E(kinds[kind]||kind)}</small></div>`).join('')}</div><p class="chart-caption">Basis: Rechnungen mit Periodenende im Jahr ${year}</p>`:empty('▤','Noch keine Kosten','Erfasst Rechnungen, um die Auswertung zu starten.')}</section>
+  `<div class="dashboard-grid"><div class="stack"><section class="card">
+  <div class="card-head"><div><h2>Kosten nach Kategorie</h2><p>Rechnungen mit Periodenende in ${year}</p></div></div>
+  ${costs.length?`<div class="category-costs">${costs.map(([kind,c])=>
+    `<div><div class="split-line"><span>${E(kinds[kind]||kind)}</span><b>${currency(c)}</b></div>
+      <div class="meter-track"><span style="width:${Math.max(0,Math.round(c/max*100))}%"></span></div></div>`).join('')}</div>`:
+    empty('▤','Noch keine Kosten','Erfasst Rechnungen, um die Auswertung zu starten.')}</section>
   <section class="card"><div class="card-head"><div><h2>Aktuelle Rechnungen</h2><p>Die letzten erfassten Belege</p></div><button class="btn secondary small" data-nav="invoices">Alle anzeigen</button></div>${table(['Lieferant','Kategorie','Zeitraum','Betrag'],db.invoices.slice(0,5).map(i=>tr([`<b>${E(i.provider)}</b>`,badge(kinds[i.kind]||i.kind,'neutral'),`${dateDE(i.period_start)} – ${dateDE(i.period_end)}`,`<b>${currency(i.amount_cents)}</b>`])),empty('▤','Keine Rechnungen','Erfasst Eure erste Rechnung.'))}</section></div>
   <div class="stack"><section class="card"><div class="card-head"><div><h2>Kosten je Haushalt</h2><p>Aktuelles Abrechnungsjahr</p></div></div>${report.households.length?`<div class="meter-stack">${report.households.map(h=>`<div><div class="split-line"><span class="name">${E(h.name)}</span><span class="value">${currency(h.cost_cents)}</span></div><div class="meter-track" style="margin-top:10px"><span style="width:${report.totals.cost_cents?Math.max(1,Math.round(h.cost_cents/report.totals.cost_cents*100)):0}%"></span></div></div>`).join('')}</div><div class="mini-stat"><span class="muted">Gesamtkosten</span><b>${currency(report.totals.cost_cents)}</b></div>`:empty('⌂','Keine Haushalte','Legt zunächst Wohneinheiten an.')}</section>
-  <section class="card"><div class="card-head"><h2>In drei Schritten starten</h2></div><div class="legend-list"><div>① <b>Haushalte</b> mit Fläche und Personen anlegen</div><div>② <b>Zähler</b> und Ablesewerte erfassen</div><div>③ <b>Rechnungen</b> samt Umlageschlüssel hinterlegen</div></div><p class="report-footnote">Danach erzeugt die Jahresabrechnung automatisch Kostenanteile, Nachzahlungen und Guthaben.</p><button class="btn secondary" style="margin-top:15px" data-nav="report">Zur Jahresabrechnung →</button></section></div></div>`;
+  ${noHouse||!db.meters.length||!db.invoices.length?`<section class="card"><div class="card-head"><h2>In drei Schritten starten</h2></div><div class="legend-list"><div>① <b>Haushalte</b> mit Fläche und Personen anlegen</div><div>② <b>Zähler</b> und Ablesewerte erfassen</div><div>③ <b>Rechnungen</b> samt Umlageschlüssel hinterlegen</div></div><p class="report-footnote">Danach erzeugt die Jahresabrechnung automatisch Kostenanteile, Nachzahlungen und Guthaben.</p><button class="btn secondary" style="margin-top:15px" data-nav="report">Zur Jahresabrechnung →</button></section>`:'<button class="btn secondary" data-nav="report">Zur Jahresabrechnung →</button>'}</div></div>`;
 }
 function households(){return page('Haushalte','Wohneinheiten, Wohnfläche und Personenzahl verwalten.',addButton('household','Haushalt anlegen'))+`<section class="card">${table(['Haushalt','Wohnfläche','Personen','Status','Aktion'],db.households.map(h=>tr([`<strong>${E(h.name)}</strong>`,`${number(h.area_m2)} m²`,number(h.occupants),badge(h.active?'Aktiv':'Inaktiv',h.active?'':'neutral'),`<div class="table-actions">${editBtn('household',h.id)}${delBtn('households',h.id)}</div>`])),empty('⌂','Noch keine Haushalte','Für die Kostenverteilung zunächst Haushalte anlegen.',addButton('household','Haushalt anlegen')))}</section><div class="notice info" style="margin-top:18px">Wohnflächen und Personen werden in dieser Version als aktuelle Werte verwendet. Bei Bewohnerwechsel oder veränderten Flächen bitte getrennte Abrechnungszeiträume prüfen.</div>`;}
 function meters(){
@@ -327,24 +365,31 @@ async function installWebUpdate(target){
 
 function settingsPage(){
   if(!isAdmin())return page('Kein Zugriff','Diese Funktion steht nur Administratoren zur Verfügung.');
-  return page('Hauseinstellungen','Die Hausbezeichnung wird auf der Startseite, bei der Anmeldung und in PDF-Abrechnungen verwendet.')+
-  webUpdatePanel()+reviewAutomationPanel()+
+  const areas={house:'Haus & Update',automation:'Automatische Prüfungen',routing:'Belegzuordnung',archive:'Paperless',mail:'Gmail'};
+  return page('Hauseinstellungen','Haus, Dokumente und automatische Prüfungen verwalten.')+
+  '<nav class="settings-menu" aria-label="Einstellungsbereich">'+Object.entries(areas).map(([id,title])=>
+    '<button type="button" aria-controls="area-'+id+'" aria-pressed="'+(id==='house')+'" data-area="'+id+'">'+title+'</button>').join('')+'</nav>'+
+  '<div class="settings-area" id="area-house">'+webUpdatePanel()+
   '<section class="card setting-card"><h2>Hausbezeichnung</h2>'+
   '<form id="houseSettingsForm" class="admin-form">'+
   '<div class="field"><label for="houseTitleField">Titel Eures Hauses</label>'+
   '<input id="houseTitleField" name="house_title" minlength="2" maxlength="100" required value="'+E(houseTitle)+'">'+
   '<div class="help">Beispielsweise „Villa Kunterbunt“, „Haus am Garten“ oder eine eigene Bezeichnung.</div></div>'+
   '<button class="btn primary" type="submit">Haustitel speichern</button></form></section>'+
-  '<section class="card setting-card" style="margin-top:20px"><h2>Dokumentenarchiv – Paperless-ngx</h2>'+
+  '</div><div class="settings-area" id="area-automation" hidden>'+reviewAutomationPanel()+
+  '</div><div class="settings-area" id="area-archive" hidden>'+
+  '<section class="card setting-card"><h2>Dokumentenarchiv – Paperless-ngx</h2>'+
   '<p class="muted">Technischer Lesebenutzer <b>hom-archiv</b>. Nur Dokumente mit HOM-Freigabe und erlaubter Hauskostenkategorie; Token ausschließlich auf der NAS in der Docker-Umgebung. Papermerge ist nicht verbunden.</p>'+
   '<button type="button" class="btn secondary" data-paperless-status>Verbindung prüfen</button><p id="paperlessStatus" class="muted tiny"></p>'+
   '<form id="paperlessPrivacyForm" class="admin-form"><div class="field"><label for="privateDocumentId">Private Dokument-ID als Negativtest (z. B. Lohnabrechnung)</label>'+
   '<input id="privateDocumentId" name="private_document_id" type="number" min="1" step="1" required>'+
   '<div class="help">Bei korrekten Paperless-Rechten wird der Zugriff mit dem Dienstkonto verweigert. Ohne bestandenen Test nicht produktiv nutzen.</div></div>'+
   '<button class="btn secondary" type="submit">Privatzugriff testen</button><p id="paperlessPrivacyResult" class="muted tiny" role="status"></p></form></section>'+
-  '<section class="card setting-card"><h2>Paperless-Belegzuordnung</h2><p>Mailimporte übernehmen den Paperless-Eigentümer. Für Scans gelten die hier hinterlegten Zuordnungsregeln.</p>'+
-  '<button class="btn secondary" type="button" data-document-routing>Zuordnung konfigurieren</button><div id="documentRoutingSettings"></div></section>'+
-  '<section class="card setting-card" style="margin-top:20px"><h2>Gmail-Werbefilter</h2>'+
+  '</div><div class="settings-area" id="area-routing" hidden>'+
+  '<section class="card setting-card"><h2>Paperless-Belegzuordnung</h2><p>Bei E-Mails gilt der Eigentümer in Paperless. Für Scans kannst du direkt am Beleg „Für künftige Scans merken“ wählen, wenn Absender und Kunden- oder Vertragsnummer eindeutig erkannt wurden. Hier kannst du die Regeln bearbeiten.</p>'+
+  '<button class="btn secondary" type="button" data-document-routing>Zuordnung laden</button><div id="documentRoutingSettings"></div></section>'+
+  '</div><div class="settings-area" id="area-mail" hidden>'+
+  '<section class="card setting-card"><h2>Gmail-Werbefilter</h2>'+
   '<h3>Prüffortschritt</h3><progress id="mailRuleProgress" max="100" value="0" aria-label="Fortschritt der Gmail-Prüfung" hidden style="width:100%"></progress>'+
   '<p id="mailTriageStatus" role="status" style="white-space:pre-line"></p><div id="mailRulesEditor"></div>'+
   '<p class="muted">Die KI ordnet Mails nach ihrem Inhalt ein. Mit den Mailregeln bestimmst du, welche Mails bleiben und wann andere in den Papierkorb kommen.</p>'+
@@ -354,7 +399,7 @@ function settingsPage(){
   '<div id="mailLegacyCleanup" class="review-automation-row"><div><strong>Posteingang aufräumen</strong>'+
   '<div class="muted tiny">Ungelesene Werbung und Newsletter in die Werbeablage verschieben. Eindeutige Paketmeldungen bekannter Versender unter HOM-Paketstatus ablegen.</div></div>'+
   '<button type="button" id="mailInboxCleanup" class="btn secondary" data-mail-triage="inbox" aria-pressed="false" disabled>Status wird geladen</button></div>'+
-  '<ul id="mailTriageCandidates"></ul></section>';
+  '<ul id="mailTriageCandidates"></ul></section></div>';
 }
 function mailTriageStatus(state){
   if (!state.ready) return 'Mailprüfung noch nicht eingerichtet.';
@@ -523,8 +568,8 @@ async function openDocumentRouting(){
   }
   panel.innerHTML='<form class="admin-form"><label>Paperless-Tag-ID für Mailimporte <input name="mail" type="number" min="1" value="'+E(settings.mail_tag??'')+'"></label>'+
     '<label>Paperless-Tag-ID für Scans <input name="scanner" type="number" min="1" value="'+E(settings.scanner_tag??'')+'"></label>'+
-    '<h3>Paperless-Eigentümer</h3><div data-owners></div><button type="button" class="btn secondary" data-add="owner">Eigentümer hinzufügen</button>'+
-    '<h3>Scannerregeln</h3><p>Hier könnt Ihr auch bestätigte Zuordnungen ändern oder entfernen. Die Änderung gilt nach dem Speichern für künftige Vorschläge.</p><div data-rules></div><button type="button" class="btn secondary" data-add="rule">Regel hinzufügen</button> '+
+    '<h3>Paperless-Eigentümer</h3><div data-owners></div><button type="button" class="btn secondary" data-routing-add="owner">Eigentümer hinzufügen</button>'+
+    '<h3>Scannerregeln</h3><p>Hier könnt Ihr auch bestätigte Zuordnungen ändern oder entfernen. Die Änderung gilt nach dem Speichern für künftige Vorschläge.</p><div data-rules></div><button type="button" class="btn secondary" data-routing-add="rule">Regel hinzufügen</button> '+
     '<button type="submit" class="btn primary">Zuordnung speichern</button><p role="status"></p><datalist id="routingPaperlessOwners"></datalist></form>';
   const form=panel.querySelector('form');
   function add(kind,row={}){
@@ -538,8 +583,8 @@ async function openDocumentRouting(){
   settings.mappings.forEach(row=>add('owner',row));
   settings.rules.forEach(row=>add('rule',row));
   form.addEventListener('click',event=>{
-    const addButton=event.target.closest('[data-add]');
-    if(addButton)add(addButton.dataset.add);
+    const addButton=event.target.closest('[data-routing-add]');
+    if(addButton)add(addButton.dataset.routingAdd);
     event.target.closest('[data-remove]')?.closest('[data-row]').remove();
   });
   form.addEventListener('submit',async event=>{
@@ -900,6 +945,14 @@ function register(){
  $('yearPick').addEventListener('change',e=>{year=Number(e.target.value);refresh();});
  document.addEventListener('click',async e=>{
    const target=e.target.closest('button,a');if(!target)return;
+   if(target.dataset.area){
+     for(const button of root.querySelectorAll('.settings-menu button'))
+       button.setAttribute('aria-pressed',String(button===target));
+     for(const area of root.querySelectorAll('.settings-area'))
+       area.hidden=area.id!==target.getAttribute('aria-controls');
+     if(target.dataset.area==='routing')root.querySelector('[data-document-routing]:not([hidden])')?.click();
+     return;
+   }
    if(target.dataset.webUpdate){
      const panel=$('webUpdate'),dialog=panel.querySelector('dialog');
      if(target.dataset.webUpdate==='offer'){
@@ -982,7 +1035,15 @@ function register(){
    if(target.dataset.demo!==undefined){if(confirm('Nur fiktive Beispieldaten laden? Dies ist nur möglich, wenn die Datenbank noch leer ist.'))try{await api('/api/demo',{method:'POST',body:'{}'});notify('Demodaten für 2026 geladen.');year=2026;$('yearPick').value='2026';await refresh();}catch(e){notify(e.message,true);}return;}
  });
  document.addEventListener('click',event=>{
-   if(event.target.closest('[data-document-routing]'))openDocumentRouting().catch(error=>notify(error.message,true));
+   const button=event.target.closest('[data-document-routing]');
+   if(!button||button.disabled)return;
+   button.disabled=true;
+   button.textContent='Zuordnung wird geladen …';
+   openDocumentRouting().then(()=>{button.hidden=true;}).catch(error=>{
+     button.disabled=false;
+     button.textContent='Erneut laden';
+     notify(error.message,true);
+   });
  });
  document.addEventListener('submit',async event=>{
    const form=event.target;
@@ -1010,6 +1071,6 @@ function register(){
  $('entryForm').addEventListener('submit',formSubmit);
  $('closeModal').addEventListener('click',()=>$('formDialog').close());$('cancelModal').addEventListener('click',()=>$('formDialog').close());
  $('paperlessClose').addEventListener('click',()=>$('paperlessDialog').close());
- $('mobileMenu').addEventListener('click',()=>$('sidebar').classList.toggle('open'));
+
 }
 register();refresh();

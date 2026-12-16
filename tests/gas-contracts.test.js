@@ -11,6 +11,7 @@ test('API: Gastarif mit Faktoren, Rechnungs-Snapshot, monatliche Daueraufträge 
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
  t.after(async()=>{
    await new Promise(resolve=>server.close(resolve));
+   require('../src/db').db.close();
    fs.rmSync(dir,{recursive:true,force:true});
  });
  const base='http://127.0.0.1:'+server.address().port;
