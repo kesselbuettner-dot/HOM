@@ -76,13 +76,24 @@ async function loadSmart(area,anchor){
 function monthlyCosts(rows,source,month,id){
   const totals={shared:0,direct:0,alerts:[]};
   const byId=new Map(source.map(i=>[i.id,i]));
+  // A bill counts with the share of its service period that falls into the month,
+  // so a yearly bill adds about a twelfth per month instead of everything in its last month.
+  const day=86400000,first=Date.parse(month+'-01T00:00:00Z');
+  const next=new Date(first);next.setUTCMonth(next.getUTCMonth()+1);
   for(const row of rows){
-    if(row.period_end?.slice(0,7)!==month)continue;
-    const value=id?row.shares?.[id]||0:row.amount_cents;
+    // Receipts without a period count fully on their date.
+    const end=Date.parse(row.period_end+'T00:00:00Z')+day;
+    const start=row.period_start?Date.parse(row.period_start+'T00:00:00Z'):end-day;
+    if(!Number.isFinite(start)||!Number.isFinite(end)||end<=start)continue;
+    const overlap=Math.min(end,next.getTime())-Math.max(start,first);
+    if(overlap<=0)continue;
+    const full=id?row.shares?.[id]||0:row.amount_cents;
+    const value=Math.round(full*overlap/(end-start));
     if(!value)continue;
     const inv=row.source!=='monthly_contract'&&byId.get(row.id);
     totals[inv?.household_id?'direct':'shared']+=value;
-    if(!inv)continue;
+    // Price alerts belong to the month in which the bill period ends.
+    if(!inv||row.period_end.slice(0,7)!==month)continue;
     const past=source.filter(x=>x.provider===inv.provider&&x.kind===inv.kind&&x.household_id===inv.household_id&&x.period_end<inv.period_start&&
       Math.abs((Date.parse(x.period_end)-Date.parse(x.period_start))-(Date.parse(inv.period_end)-Date.parse(inv.period_start)))<=4*86400000);
     if(past.length<3)continue;
@@ -110,7 +121,7 @@ async function renderMonthly(anchor){
     box.querySelector('[data-costs]').innerHTML='<div class="smart-grid">'+
       [['Gemeinschaftskosten',currency(sum.shared)],['Direktkosten',currency(sum.direct)],['Zusammen',currency(total)],['Zum Vormonat',diff===null?'–':(diff>0?'+':'')+currency(diff)]]
       .map(([k,v])=>'<div><span class="muted">'+k+'</span><strong>'+v+'</strong></div>').join('')+'</div>'+
-      '<p class="muted">Nach Ende des Leistungszeitraums, einschließlich Monatspauschalen. Der laufende Monat kann noch unvollständig sein.</p>'+
+      '<p class="muted">Rechnungen anteilig nach Leistungszeitraum, einschließlich Monatspauschalen. Rechnungen, deren Zeitraum erst im Folgejahr endet, und noch nicht erfasste Rechnungen fehlen.</p>'+
       sum.alerts.map(x=>'<p class="notice info">'+E(x)+'</p>').join('');
   };
   select.onchange=draw;draw();

@@ -261,3 +261,16 @@ test('Browser-Update zeigt nur bei einem Angebot einen Knopf und bleibt beim Neu
  assert.equal(progress.value,100);
  assert.equal(status.textContent,'Update fertig');
 });
+test('Saldo erscheint ohne Vorzeichen als Guthaben oder Nachzahlung und Tabellenzellen tragen ihre Spaltentitel',()=>{
+ const ctx=pageRender();
+ const credit=vm.runInContext('report.totals.balance_cents=-256000;dashboard()',ctx);
+ assert.match(credit,/Guthaben/);
+ assert.match(credit,/2\.560,00/);
+ assert.doesNotMatch(credit,/-2\.560,00/);
+ const due=vm.runInContext('report.totals.balance_cents=12000;reportPage()',ctx);
+ assert.match(due,/Nachzahlung/);
+ assert.match(due,/class="balance-due"/);
+ const html=vm.runInContext("table(['Name','Betrag',''],[tr(['A','1 €','<button class=\"btn\">x</button>'])])",ctx);
+ assert.match(html,/class="data-table stacked"/);
+ assert.match(html,/<td data-title="Name">A<\/td><td data-title="Betrag">1 €<\/td><td>/);
+});
