@@ -9,7 +9,7 @@ const {parseMoney}=require('../src/money');
 const {createDocumentRouting}=require('../src/document-routing');
 const {createWorkflow}=require('../src/post');
 const day='2026-12-10';
-const doc=id=>({id,owner:7,modified:'2026-10-10',tags:[2],title:'Test',created:'2026-10-10',
+const doc=id=>({id,document_type:null,correspondent:null,owner:7,modified:'2026-10-10',tags:[2],title:'Test',created:'2026-10-10',
   content:['Absender: Muster GmbH','Rechnungsnummer: R-10'+id,'Rechnungsdatum: 01.10.2026',
     'Leistung: Strom','Leistungszeitraum: 01.0'+id+'.2026 bis 20.0'+id+'.2026',
     'Gesamtbetrag: 125,00 EUR','Der Betrag wurde bereits bezahlt.'].join('\n')});
@@ -79,6 +79,7 @@ test('HOM verarbeitet lokal, bietet die Ausgabe an und prüft den Originalstand 
     config:{HOM_POST_ENABLED:'1'},garlic:{ready:true,model:'fixture',async analyze(){throw Error('unerwarteter KI-Aufruf');}},
     paperless:{workflowScope:()=>'a',workflowPage:async()=>({documents:[raw],next:false}),workflowDocument:async()=>({...raw}),applyInvoiceMetadata:async d=>d}});
   await workflow.sync(true);
+  assert.equal(workflow.status().error,null);
   const first=await workflow.detail(1);
   assert.equal(first.review,'passed',first.issue);
   const smart=workflow.smartOverview();
