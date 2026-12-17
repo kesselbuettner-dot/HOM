@@ -297,3 +297,25 @@ test('Rechnungsdialog zeigt Pflichtangaben zuerst und klappt optionale Angaben e
  assert.match(html,/class="drop-zone"/);
  assert.match(html,/data-paperless-clear hidden>/,'ohne Verknüpfung kein Entfernen-Knopf');
 });
+test('Offene Vorschläge stehen oben mit zwei Entscheidungsknöpfen und ehrlich in der Liste',()=>{
+ const ctx=pageRender();
+ ctx.document.addEventListener=()=>{};
+ vm.runInContext(fs.readFileSync(path.join(__dirname,'..','public','post-ui.js'),'utf8'),ctx);
+ const doc=`{id:12,title:'Telekom',review:'passed',history:[],tasks:[],archive:'present',
+   analysis:{type:'invoice',proposals:[{kind:'pay',description:'Rechnung <b>zahlen</b>',priority:'high',due:'2026-12-20'}]}}`;
+ const html=vm.runInContext('postDetail('+doc+')',ctx);
+ assert.match(html,/Was ist zu tun\?/);
+ assert.match(html,/data-post-command="accept-proposals"/);
+ assert.match(html,/data-post-command="discard-proposals"/);
+ assert.match(html,/Rechnung &lt;b&gt;zahlen&lt;\/b&gt;/);
+ assert.match(html,/<strong>Vorschlag offen<\/strong>/,'Vorgangsstatus statt „Kein Handlungsbedarf“');
+ assert.ok(html.indexOf('Was ist zu tun?')<html.indexOf('Betrifft dieses Dokument das Haus nicht?'));
+ const batch=vm.runInContext("postBatch={ids:[12,13],index:0,human:false};postDetail("+doc+")",ctx);
+ assert.match(batch,/Nichts zu tun &amp; weiter|Nichts zu tun & weiter/);
+ assert.doesNotMatch(batch,/Prüfung bestätigen und weiter/,'die Stapelleiste bietet keinen wirkungslosen Bestätigen-Knopf');
+ assert.match(batch,/Überspringen/);
+ vm.runInContext('postBatch=null',ctx);
+ const none=vm.runInContext("postDetail({id:13,title:'Alt',review:'passed',history:[],tasks:[],archive:'present',analysis:{type:'invoice',proposals:[]}})",ctx);
+ assert.doesNotMatch(none,/Was ist zu tun\?/);
+ assert.equal(vm.runInContext("postProposalNames([{kind:'pay'},{kind:'monitor'},{kind:'pay'}])",ctx),'Zahlung, Wiedervorlage');
+});

@@ -191,6 +191,22 @@ async function pollDashboardActivity(target){
   }
   if (target.isConnected) postPoll=setTimeout(()=>pollDashboardActivity(target),5000);
 }
+function postProposalNames(proposals){
+  return [...new Set(proposals.map(proposal=>postKinds[proposal.kind]||postKinds.other))].join(', ');
+}
+// Open AI proposals need one decision: take them over as tasks or confirm there is nothing to do.
+// Only then does the document leave "Zu bearbeiten"; in a batch both buttons move on to the next one.
+function postProposalCard(doc,changeable){
+  const proposals=doc.analysis?.proposals||[];
+  if(!changeable||doc.review_control||doc.irrelevant||!proposals.length)return '';
+  const next=postBatch?' & weiter':'';
+  return '<section class="card post-proposal-card"><h2>Was ist zu tun?</h2>'+
+    '<p>Die KI schlägt vor: <strong>'+E(postProposalNames(proposals))+'</strong></p>'+
+    '<ul class="post-proposal-list">'+proposals.map(proposal=>'<li><strong>'+E(postKinds[proposal.kind]||postKinds.other)+'</strong>'+
+      (proposal.due?' · bis '+dateDE(proposal.due):'')+(proposal.description?'<div class="muted">'+E(proposal.description)+'</div>':'')+'</li>').join('')+'</ul>'+
+    '<div class="post-actions">'+postButton('Vorschläge übernehmen'+next,'accept-proposals','','primary')+postButton('Nichts zu tun'+next,'discard-proposals')+'</div>'+
+    '<p class="muted tiny">Danach verschwindet das Dokument aus „Zu bearbeiten“. Einzelne Vorschläge kannst du unten unter „Aufgaben“ anpassen.</p></section>';
+}
 function postRelevantTasks(item){
   if (postFilter==='open'||postFilter==='actionable') return item.tasks.filter(task=>task.status!=='done');
   if (postFilter==='deadlines') return item.tasks.filter(task=>task.status!=='done'&&task.due);
@@ -206,6 +222,7 @@ function postOverview(model){
   const actions=configured
     ?((state.human_review?postFilter==='human':postFilter==='actionable')&&total?postButton('Stapelbearbeitung starten','start-batch','','primary'):'')+
       (state.human_review?postButton('KI-Aufgaben','ai')+postButton('Dokumentregeln','rules'):'')+
+      (postFilter==='actionable'?postButton('Alte Vorschläge aufräumen','stale-proposals'):'')+
       postButton('Prüfanweisungen','prompts')+
       (state.garlic_ready&&state.last_sync?postButton('Alle Dokumente erneut prüfen','recheck'):'')+
       (state.garlic_ready?postButton('Jetzt abgleichen','sync','','primary'):'')
@@ -220,12 +237,13 @@ function postOverview(model){
     const open=tasks.length?tasks.map(task=>'<div class="post-task-label"><strong>'+E(task.title)+'</strong> '+
       badge(postTaskStatus[task.status],task.status==='done'?'neutral':'')+
       (task.due?' <span class="muted tiny">'+postDue(task.due,today)+'</span>':'')+'</div>').join(''):
+      item.analysis?.proposals?.length?'<strong>Vorschlag offen:</strong> '+E(postProposalNames(item.analysis.proposals)):
       item.review==='passed'&&!item.tasks.length?'Kein Handlungsbedarf':'–';
     const marked=item.irrelevant?'<div>'+badge('Nicht relevant · '+(postIrrelevant[item.irrelevant]||''),'neutral')+'</div>':'';
     return tr([
       '<strong>'+E(item.title)+'</strong><div class="muted tiny">'+E(postTypes[item.analysis?.type]||'')+'</div>',
       badge(postReview[item.review],['manual','failed'].includes(item.review)?'warn':'neutral'),
-      marked+(item.irrelevant?'':open)+(item.analysis?.proposals?.length?'<div class="tiny muted">'+Number(item.analysis.proposals.length)+' Folgeaufgaben zur Freigabe</div>':'')+
+      marked+(item.irrelevant?'':open)+
       (cancellation&&['actionable','cancellations','deadlines','all'].includes(postFilter)
         ?'<div class="post-task-label"><strong>Kündigung prüfen</strong> '+badge(postPriority[cancellation.priority],cancellation.priority==='high'?'warn':'neutral')+
           ' <span class="muted tiny">'+(cancellation.due?postDue(cancellation.due,today):'Termin offen')+'</span></div>':''),
@@ -406,7 +424,7 @@ function postDetail(doc){
   const active=doc.tasks.filter(task=>task.status!=='done');
   const taskState=active.length?(active.some(task=>task.status==='progress')?'In Bearbeitung':
     active.some(task=>task.status==='open')?'Offen':'Wartet auf Rückmeldung'):
-    doc.tasks.length?'Erledigt':doc.review==='passed'?'Kein Handlungsbedarf':'Noch zu klären';
+    doc.tasks.length?'Erledigt':info.proposals?.length?'Vorschlag offen':doc.review==='passed'?'Kein Handlungsbedarf':'Noch zu klären';
   const fields=[
     ['Dokumentenart',postTypes[info.type]],['Absender',info.sender],['Empfänger',info.recipient],
     ['Rechnungsnummer',info.invoice_number],['Rechnungsdatum',info.invoice_date?dateDE(info.invoice_date):null],
@@ -470,11 +488,12 @@ function postDetail(doc){
       E(routing.learning.sender+' · '+routing.learning.label+' '+routing.learning.reference)+')</label></p>':'')+
     '<button type="submit" class="btn primary small">Zuordnung speichern</button></form></section>':'';
   return page(E(doc.title),'Paperless-Dokument '+doc.id,actions)+
-    postBatchControls(changeable,doc.review==='passed')+
+    // A checked document with open proposals is decided in "Was ist zu tun?"; confirming the check alone would keep it in the list.
+    postBatchControls(changeable&&!(postProposalCard(doc,changeable)&&doc.review==='passed'),doc.review==='passed')+
     '<div class="post-status-grid">'+[['Dokumentenprüfung',doc.irrelevant&&['queued','running'].includes(doc.review)?'Keine KI-Prüfung nötig':postReview[doc.review]],['Vorgang',doc.irrelevant?'Nicht relevant':taskState],['Archiv',postArchive[doc.archive]]]
       .map(([label,text])=>'<div class="card"><div class="muted tiny">'+E(label)+'</div><strong>'+E(text)+'</strong></div>').join('')+
     '</div><div class="post-review-layout">'+postPreview(doc)+
-    '<div class="post-review-content">'+postRelevanceCard(doc)+(doc.irrelevant?'':routingCard)+(routing?.booking?bookingCard(doc):routing?.bookingNote?'<p class="notice info">'+E(routing.bookingNote)+'</p>':'')+learningHints(doc)+postDecisionForm(doc,changeable)+
+    '<div class="post-review-content">'+postProposalCard(doc,changeable)+postRelevanceCard(doc)+(doc.irrelevant?'':routingCard)+(routing?.booking?bookingCard(doc):routing?.bookingNote?'<p class="notice info">'+E(routing.bookingNote)+'</p>':'')+learningHints(doc)+postDecisionForm(doc,changeable)+
     (postAiReturn?taskCard+reviewCard:doc.review_control?reviewCard+taskCard:doc.tasks.length?taskCard+reviewCard:reviewCard+taskCard)+'</div></div>'+
     '<section class="card post-history"><h2>Bearbeitungshistorie</h2>'+
     table(['Zeitpunkt','Bearbeitet von','Änderung','Details'],history?[history]:[],empty('◇','Noch keine Änderungen',''))+'</section>';
@@ -706,6 +725,20 @@ document.addEventListener('click',async event=>{
     if (command==='select_task') postMailTask={doc:postId,task:Number(value)};
     if (command==='mail_sync'||command==='mail_read') await postCorrespondence(value,{action:command.slice(5)});
     if (command==='discard_proposal') await postChange({action:'discard_proposal',task_type:value});
+    if (command==='accept-proposals'||command==='discard-proposals') {
+      const batch=postBatch;
+      await postChange({action:command==='accept-proposals'?'accept_proposals':'discard_proposals'});
+      if (batch&&batch===postBatch) advancePostBatch();
+    }
+    if (command==='stale-proposals') {
+      const found=await api('/api/post/proposals/stale');
+      if (!found.documents) notify('Keine offenen Vorschläge an Dokumenten vor dem '+dateDE(found.before)+'.');
+      else if (confirm(found.proposals+' Vorschläge an '+found.documents+' Dokumenten vor dem '+dateDE(found.before)+
+        ' verwerfen? Kündigungsvorschläge bleiben. Die Dokumente selbst bleiben unverändert, und HOM lernt daraus nichts.')) {
+        const done=await api('/api/post/proposals/stale',{method:'POST'});
+        notify(done.documents+' Dokumente aufgeräumt.');
+      }
+    }
     if (command==='irrelevant') {
       const batch=postBatch;
       await postChange({action:'irrelevant',reason:value});

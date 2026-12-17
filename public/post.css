@@ -69,3 +69,7 @@
   margin-bottom: .55rem;
 }
 .post-options input[type="checkbox"] { width: auto; margin: .2rem 0 0; }
+.post-proposal-card{border-color:#cfe6e3;background:#f7fcfb}
+.post-proposal-card h2{margin-bottom:6px}
+.post-proposal-list{margin:10px 0 14px;padding-left:18px;display:grid;gap:8px}
+.post-proposal-list .muted{font-size:13px;margin-top:2px}

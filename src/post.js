@@ -10,6 +10,18 @@ const {quickReview}=require('./receipt');
 
 const statuses=['open','progress','waiting','done'];
 const priorities=['low','normal','high'];
+// Documents dated before 1 January of the previous year count as "Altbestand": settled ones get no
+// new follow-up proposals, and their open proposals can be dropped in one go. Contract cancellations
+// stay, because an old contract can still be running.
+const oldCutoff=()=>(Number(new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Berlin',year:'numeric'}).format())-1)+'-01-01';
+const keepOldProposal=kind=>kind==='cancel';
+const repairText=(analysis,description)=>[
+  'Guten Tag,',
+  analysis.invoice_number?'ich beziehe mich auf Ihre Rechnung '+analysis.invoice_number+'.':'ich beziehe mich auf das zugehörige Dokument.',
+  'Bitte prüfen Sie den beschriebenen Reparaturbedarf und senden Sie mir ein Angebot oder einen Terminvorschlag.',
+  description,
+  'Mit freundlichen Grüßen'
+].filter(Boolean).join('\n\n');
 const documentScope=' FROM post_documents d WHERE scope=? AND visible=1 AND ';
 const newestUpdated=' ORDER BY updated DESC,id DESC';
 const cancellationEligible="COALESCE(json_extract(d.analysis,'$.type'),'')<>'invoice'";
@@ -340,10 +352,14 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
       const {assessment,priority,due}=result.data.cancellation;
       candidates.push({kind:'cancel',description:assessment,priority,due});
     }
-    const proposals=irrelevant?[]:candidates.filter(task=>(task.kind!=='pay'||!automaticPayment(row.id)&&!row.paid_at&&!issues.length)&&
+    const documentDate=String(result.data.invoice_date||doc.created||'').slice(0,10);
+    const settledOld=isoDate(documentDate)&&documentDate<oldCutoff()&&
+      Boolean(row.paid_at||result.data.invoice_facts?.payment_status?.value==='paid'||!result.payment);
+    const proposals=irrelevant?[]:candidates.filter(task=>(!settledOld||keepOldProposal(task.kind))&&
+      (task.kind!=='pay'||!automaticPayment(row.id)&&!row.paid_at&&!issues.length)&&
       !dismissed_proposals.includes(task.kind)&&
       !tasks.some(existing=>existing.kind===task.kind||JSON.parse(existing.details||'{}').task_type===task.kind));
-    const analysis={...result.data,proposals,dismissed_proposals};
+    const analysis={...result.data,document_created:isoDate(String(doc.created||'').slice(0,10))?String(doc.created).slice(0,10):null,proposals,dismissed_proposals};
     setResult(row,review,archive,issues.join(' ')||null,digest,JSON.stringify(analysis),
       issues.length||manuallyConfirmedPayment?row.payment:newPayment);
     event(s,row.id,'HOME',review,issues.join(' ')||null);
@@ -1126,6 +1142,34 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
     return {title,description,due};
   }
 
+  // Open proposals on old documents (see oldCutoff). Without apply it only counts. Nothing is
+  // learned from this bulk step: it says "too old", not "never needed for this sender".
+  function staleProposals(apply=false,actor='HOM') {
+    const s=scope();
+    if (!s) throw error('Paperless ist nicht eingerichtet.',409);
+    const before=oldCutoff();
+    const rows=db.prepare(`SELECT d.id,d.analysis FROM post_documents d WHERE d.scope=? AND d.visible=1
+      AND d.review NOT IN ('queued','running') AND coalesce(json_array_length(d.analysis,'$.proposals'),0)>0
+      AND coalesce(json_extract(d.analysis,'$.invoice_date'),json_extract(d.analysis,'$.document_created'),
+        CASE WHEN d.title GLOB '[12][0-9][0-9][0-9]-[01][0-9]-[0-3][0-9]*' THEN substr(d.title,1,10) END)<? AND ${notIrrelevant('d')}`)
+      .all(s,before).filter(row=>!managed(row.id));
+    const found=rows.map(row=>{
+      const analysis=JSON.parse(row.analysis);
+      return {id:row.id,analysis,drop:analysis.proposals.filter(proposal=>!keepOldProposal(proposal.kind))};
+    }).filter(item=>item.drop.length);
+    const proposals=found.reduce((sum,item)=>sum+item.drop.length,0);
+    if (apply&&found.length) atomic(()=>{
+      const update=db.prepare('UPDATE post_documents SET analysis=?,updated=? WHERE scope=? AND id=?');
+      for (const {id,analysis,drop} of found) {
+        analysis.proposals=analysis.proposals.filter(proposal=>keepOldProposal(proposal.kind));
+        analysis.dismissed_proposals=[...new Set([...(analysis.dismissed_proposals||[]),...drop.map(proposal=>proposal.kind)])];
+        update.run(JSON.stringify(analysis),isoNow(),s,id);
+        event(s,id,actor,'proposal_discarded','Altbestand vor '+before+': '+drop.map(proposal=>kinds[proposal.kind]||proposal.kind).join(', '));
+      }
+    });
+    return {before,documents:found.length,proposals,applied:Boolean(apply)};
+  }
+
   async function change(id,body,actor) {
     if (!body||typeof body!=='object'||Array.isArray(body)) throw error('Ungültige Änderung.');
     const {row,raw}=await accessible(id);
@@ -1280,13 +1324,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
             email:body.draft_email===undefined?undefined:address||null,
             recipient:String(body.draft_recipient||analysis.sender||'').trim().slice(0,180),
             subject:String(body.draft_subject||fields.title).trim().slice(0,180),
-            text:String(body.draft_text||[
-              'Guten Tag,',
-              analysis.invoice_number?'ich beziehe mich auf Ihre Rechnung '+analysis.invoice_number+'.':'ich beziehe mich auf das zugehörige Dokument.',
-              'Bitte prüfen Sie den beschriebenen Reparaturbedarf und senden Sie mir ein Angebot oder einen Terminvorschlag.',
-              fields.description,
-              'Mit freundlichen Grüßen'
-            ].filter(Boolean).join('\n\n')).slice(0,6000)
+            text:String(body.draft_text||repairText(analysis,fields.description)).slice(0,6000)
           }:null;
           const details={task_type:type,draft};
           if (body.task_id!==undefined) {
@@ -1319,6 +1357,41 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
             }
           }
           if(currentAnalysis(latest,raw))learning.task(latest,raw,analysis,type,true);
+          break;
+        }
+        // One decision for all open proposals of a document, so a batch can move on in one click.
+        case 'accept_proposals':
+        case 'discard_proposals': {
+          if (managed(id)) throw error('Wählt Folgeaufgaben in der Dokumentenprüfung aus.');
+          if (latest.review==='queued'||latest.review==='running'||raw.modified!==latest.modified)
+            throw error('Die aktuelle Dokumentfassung muss zuerst geprüft werden.',409);
+          const analysis=JSON.parse(latest.analysis||'{}');
+          const open=(analysis.proposals||[]).filter(proposal=>Object.hasOwn(kinds,proposal.kind));
+          if (!open.length) {notice='Keine offenen Vorschläge mehr.';break;}
+          const learn=currentAnalysis(latest,raw);
+          if (body.action==='accept_proposals') {
+            let created=0;
+            for (const proposal of open) {
+              if (proposal.kind==='pay'&&(!latest.payment||latest.paid_at||latest.review!=='passed')) continue;
+              const description=String(proposal.description||'').slice(0,1000);
+              const draft=proposal.kind==='repair'?{recipient:String(analysis.sender||'').trim().slice(0,180),subject:kinds.repair,text:repairText(analysis,description)}:null;
+              const added=db.prepare('INSERT INTO post_tasks(scope,document_id,kind,title,description,priority,due,status,details,custom) VALUES(?,?,?,?,?,?,?,?,?,1) ON CONFLICT(scope,document_id,kind) DO NOTHING')
+                .run(s,id,proposal.kind,kinds[proposal.kind],description,priorities.includes(proposal.priority)?proposal.priority:'normal',
+                  isoDate(proposal.due)?proposal.due:null,'open',JSON.stringify({task_type:proposal.kind,draft}));
+              if (added.changes) {created++;event(s,id,actor,'task_created',String(added.lastInsertRowid));}
+              if (learn) learning.task(latest,raw,analysis,proposal.kind,true);
+            }
+            notice=created?(created===1?'Vorschlag als Aufgabe übernommen.':created+' Vorschläge als Aufgaben übernommen.'):'Keine neue Aufgabe nötig.';
+          } else {
+            analysis.dismissed_proposals=[...new Set([...(analysis.dismissed_proposals||[]),...open.map(proposal=>proposal.kind)])];
+            for (const proposal of open) {
+              event(s,id,actor,'proposal_discarded',proposal.kind);
+              if (learn) learning.task(latest,raw,analysis,proposal.kind,false);
+            }
+            notice=learn?'Erledigt, nichts zu tun. HOM merkt sich das für ähnliche Dokumente.':'Erledigt, nichts zu tun.';
+          }
+          analysis.proposals=[];
+          db.prepare('UPDATE post_documents SET analysis=?,updated=? WHERE scope=? AND id=?').run(JSON.stringify(analysis),isoNow(),s,id);
           break;
         }
         default: throw error('Unbekannte Änderung.');
@@ -1356,7 +1429,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
     if (automatic) start();
     else stopDiscovery();
   }
-  return {status,listRules,saveRule,learningOverview,changeLearning,learnHistory,retryTechnical,smartOverview,bookExpense,removeExpenseRule,listAiTasks,runJobs,actionableCount,queue,overview,memberTasks,reviewBatch,detail,assignDocument,preview,correspond,change,prompts,savePrompts,recheckAll,sync,start,stop,setAutomatic};
+  return {staleProposals,status,listRules,saveRule,learningOverview,changeLearning,learnHistory,retryTechnical,smartOverview,bookExpense,removeExpenseRule,listAiTasks,runJobs,actionableCount,queue,overview,memberTasks,reviewBatch,detail,assignDocument,preview,correspond,change,prompts,savePrompts,recheckAll,sync,start,stop,setAutomatic};
 }
 
 module.exports={createWorkflow,documentMailContacts};
