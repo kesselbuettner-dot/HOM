@@ -47,8 +47,6 @@
         <button data-nav="dashboard" data-keys="start dashboard" class="active" aria-current="page"><svg class="symbol" aria-hidden="true"><use href="#i-dashboard"/></svg>Übersicht</button>
         <button data-nav="post" id="navPost" hidden data-keys="posteingang paperless prüfstapel"><svg class="symbol" aria-hidden="true"><use href="#i-post"/></svg>Dokumente & Aufgaben <b id="navPostCount" class="post-nav-count" aria-hidden="true" hidden></b></button>
         <button data-nav="myTasks" id="navMyTasks" hidden><svg class="symbol" aria-hidden="true"><use href="#i-myTasks"/></svg>Meine Aufgaben</button>
-        <button data-nav="ki" id="navKi" hidden data-keys="garlic verarbeitung"><svg class="symbol" aria-hidden="true"><use href="#i-ki"/></svg>KI-Warteschlange</button>
-        <button data-nav="documentCleanup" id="navDocumentCleanup" hidden data-keys="duplikate"><svg class="symbol" aria-hidden="true"><use href="#i-documentCleanup"/></svg>Dokumente aufräumen</button>
       </div>
       <div>
         <div class="side-label">Finanzen</div>
@@ -67,6 +65,8 @@
         <div class="side-label">Verwaltung</div>
         <button data-nav="settings" id="navSettings" hidden data-keys="update gmail paperless belegzuordnung automatik"><svg class="symbol" aria-hidden="true"><use href="#i-settings"/></svg>Hauseinstellungen</button>
         <button data-nav="users" id="navUsers" hidden><svg class="symbol" aria-hidden="true"><use href="#i-users"/></svg>Benutzerverwaltung</button>
+        <button data-nav="ki" id="navKi" hidden data-keys="garlic verarbeitung"><svg class="symbol" aria-hidden="true"><use href="#i-ki"/></svg>KI-Warteschlange</button>
+        <button data-nav="documentCleanup" id="navDocumentCleanup" hidden data-keys="duplikate"><svg class="symbol" aria-hidden="true"><use href="#i-documentCleanup"/></svg>Dokumente aufräumen</button>
         <button data-nav="backup" data-keys="backup"><svg class="symbol" aria-hidden="true"><use href="#i-backup"/></svg>Datensicherung</button>
         <button data-nav="profile" data-keys="passwort profil"><svg class="symbol" aria-hidden="true"><use href="#i-profile"/></svg>Mein Konto</button>
       </div>
@@ -94,7 +94,7 @@
   </div>
 </div>
 <div id="toast" role="status" aria-live="polite"></div>
-<dialog id="formDialog"><form id="entryForm" class="entry-form"><div class="dialog-header"><div><small>DATENVERWALTUNG</small><h2 id="dialogTitle">Neuer Eintrag</h2></div><button class="icon-btn" type="button" id="closeModal" aria-label="Schließen">×</button></div><div id="formFields" class="form-fields"></div><div class="dialog-actions"><button class="btn secondary" type="button" id="cancelModal">Abbrechen</button><button class="btn primary" type="submit">Speichern</button></div></form></dialog>
+<dialog id="formDialog"><form id="entryForm" class="entry-form"><div class="dialog-header"><div><small id="dialogKicker">DATENVERWALTUNG</small><h2 id="dialogTitle">Neuer Eintrag</h2></div><button class="icon-btn" type="button" id="closeModal" aria-label="Schließen">×</button></div><div id="formFields" class="form-fields"></div><div class="dialog-actions"><button class="btn secondary" type="button" id="cancelModal">Abbrechen</button><button class="btn primary" type="submit">Speichern</button></div></form></dialog>
 <dialog id="paperlessDialog" class="paperless-dialog" aria-labelledby="paperlessHeading">
   <div class="dialog-header">
     <div><small>DOKUMENTENARCHIV</small><h2 id="paperlessHeading">Paperless-ngx: Beleg auswählen</h2></div>

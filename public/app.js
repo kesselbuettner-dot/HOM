@@ -5,6 +5,10 @@ const currency=c=>new Intl.NumberFormat('de-DE',{style:'currency',currency:'EUR'
 const number=n=>new Intl.NumberFormat('de-DE',{maximumFractionDigits:3}).format(n||0);
 const dateDE=s=>s?new Date(`${s}T12:00:00`).toLocaleDateString('de-DE'):'–';
 const moneyInput=n=>((n||0)/100).toFixed(2);
+const kindKey=kind=>Object.hasOwn(kinds,kind)?kind:'sonstiges';
+// Every cost type has one fixed colour (styles.css --kind-*) used in bars, labels and meters.
+function kindBadge(kind){return '<span class="pill kind-'+kindKey(kind)+'">'+E(kinds[kind]||kind)+'</span>';}
+function kindColor(kind){return 'var(--kind-'+kindKey(kind)+')';}
 const kinds={strom:'Strom',gas:'Gas',wasser:'Wasser',abwasser:'Abwasser',heizung:'Heizung',warmwasser:'Warmwasser',muell:'Müll',versicherung:'Versicherung',grundsteuer:'Grundsteuer',internet:'Internet & Telefon',lebensmittel:'Lebensmittel',sonstiges:'Sonstige Kosten'};
 const methods={meter:'Nach Unterzählern',area:'Wohnfläche',persons:'Personen',equal:'Gleichmäßig',custom:'Individuelle Gewichte'};
 const labels={dashboard:'Übersicht',households:'Haushalte',meters:'Zähler & Stände',tariffs:'Tarife',invoices:'Rechnungen',payments:'Abschläge',report:'Jahresabrechnung',forecast:'Kostenprognose',backup:'Datensicherung',users:'Benutzerverwaltung',settings:'Hauseinstellungen',profile:'Mein Konto',post:'Dokumente & Aufgaben'};
@@ -82,13 +86,13 @@ function balanceView(cents){
 function topStats(){
   const m=report.totals;
   const stats=[
+    [balanceView(m.balance_cents).label+' '+year,balanceView(m.balance_cents).value,'report',balanceView(m.balance_cents).detail+' · zur Jahresabrechnung'],
     ['Abgerechnete Kosten',currency(m.cost_cents),'invoices','Rechnungen im Jahr '+year],
     ['Erhaltene Abschläge',currency(m.paid_cents),'payments','Gebuchte Zahlungen'],
-    [balanceView(m.balance_cents).label,balanceView(m.balance_cents).value,'report',balanceView(m.balance_cents).detail],
     ['Haushalte',String(db.households.filter(h=>h.active).length),'households','Aktive Wohneinheiten']
   ];
   return '<div class="stat-grid">'+stats.map(([label,value,dest,detail])=>
-    '<button class="card stat" data-nav="'+dest+'"><span class="stat-label">'+label+'</span>'+
+    '<button class="card stat'+(dest==='report'?' stat-main':'')+'" data-nav="'+dest+'"><span class="stat-label">'+label+'</span>'+
     '<span class="stat-value">'+value+'</span><span class="stat-meta">'+detail+
     '<svg class="symbol" aria-hidden="true"><use href="#i-'+dest+'"/></svg></span></button>').join('')+'</div>';
 }
@@ -132,7 +136,14 @@ async function loadSystemStatus(panel){
       ['Gmail',!mail.ready||mail.mode==='off'?'nicht aktiv':mode(mail)+(mail.remaining!=null?' · '+mail.remaining+' ausstehend':'')+stamp(mail.last)]
     ];
     if(c?.retry_at&&docs.automatic)rows.push(['Erneuter Versuch','ab '+new Date(c.retry_at).toLocaleString('de-DE')]);
-    output.innerHTML=rows.map(([name,value])=>'<p><strong>'+E(name)+'</strong> '+E(value)+'</p>').join('')+
+    // Traffic light per service: green = working, amber = needs attention, grey = off or not set up.
+    const tone={
+      Paperless:!paperless.configured?'off':paperless.approved?'ok':'warn',
+      Garlic:garlic.configured?'ok':'off',
+      Dokumente:docs.error||c?.failed?'warn':docs.running||docs.automatic?'ok':'off',
+      Gmail:mail.error?'warn':!mail.ready||mail.mode==='off'?'off':'ok'
+    };
+    output.innerHTML='<ul class="status-items">'+rows.map(([name,value])=>'<li><i class="status-dot '+(tone[name]||'warn')+'" aria-hidden="true"></i><strong>'+E(name)+'</strong> <span>'+E(value)+'</span></li>').join('')+'</ul>'+
       [docs.error,mail.error].filter(Boolean).map(err=>'<div class="notice error">'+E(err)+'</div>').join('');
   }catch(err){output.textContent=err.message;}
   finally{button.disabled=false;}
@@ -145,21 +156,22 @@ function dashboard(){
   return page('Alles im Blick','Verbräuche, Kosten und die Verteilung auf Eure Haushalte.',(isAdmin()?'<button class="btn secondary" data-nav="post">Dokumente & Aufgaben</button>':'')+addButton('reading','Zählerstand eintragen')+addButton('invoice','Rechnung erfassen'))+
   (noHouse?`<div class="notice info"><b>Willkommen!</b> Legt zunächst Eure Haushalte an oder ladet fiktive Beispieldaten, um die Anwendung zu erkunden. <button class="btn secondary small" data-demo>Beispieldaten laden</button></div>`:'')+
   (overdue?`<div class="notice error">⚠ <b>Abrechnung unvollständig:</b> ${E(report.warnings[0])} <button class="btn secondary small" data-nav="report">Details ansehen</button></div>`:'')+
-  topStats()+remindersCard()+
-  (isAdmin()?'<section class="card" id="homSystem"><div class="card-head"><h2>Systemstatus</h2><button class="btn secondary small" type="button">Aktualisieren</button></div><div role="status">Status wird geladen …</div></section>':'')+
-  `<div class="dashboard-grid"><div class="stack"><section class="card">
+  (isAdmin()?'<section class="status-strip" id="homSystem" aria-label="Systemstatus"><div role="status">Status wird geladen …</div><button class="btn secondary small" type="button">Aktualisieren</button></section>':'')+
+  topStats()+'<div data-slot="month"></div><div data-slot="today"></div>'+remindersCard()+
+  `<div class="dashboard-grid"><section class="card">
   <div class="card-head"><div><h2>Kosten nach Kategorie</h2><p>Rechnungen mit Periodenende in ${year}</p></div></div>
   ${costs.length?`<div class="category-costs">${costs.map(([kind,c])=>
-    `<div><div class="split-line"><span>${E(kinds[kind]||kind)}</span><b>${currency(c)}</b></div>
-      <div class="meter-track"><span style="width:${Math.max(0,Math.round(c/max*100))}%"></span></div></div>`).join('')}</div>`:
+    `<div><div class="split-line"><span><i class="kind-dot" style="background:${kindColor(kind)}"></i>${E(kinds[kind]||kind)}</span><b>${currency(c)}</b></div>
+      <div class="meter-track"><span style="width:${Math.max(0,Math.round(c/max*100))}%;background:${kindColor(kind)}"></span></div></div>`).join('')}</div>`:
     empty('▤','Noch keine Kosten','Erfasst Rechnungen, um die Auswertung zu starten.')}</section>
-  <section class="card"><div class="card-head"><div><h2>Aktuelle Rechnungen</h2><p>Die letzten erfassten Belege</p></div><button class="btn secondary small" data-nav="invoices">Alle anzeigen</button></div>${table(['Lieferant','Kategorie','Zeitraum','Betrag'],db.invoices.slice(0,5).map(i=>tr([`<b>${E(i.provider)}</b>`,badge(kinds[i.kind]||i.kind,'neutral'),`${dateDE(i.period_start)} – ${dateDE(i.period_end)}`,`<b>${currency(i.amount_cents)}</b>`])),empty('▤','Keine Rechnungen','Erfasst Eure erste Rechnung.'))}</section></div>
-  <div class="stack"><section class="card"><div class="card-head"><div><h2>Kosten je Haushalt</h2><p>Aktuelles Abrechnungsjahr</p></div></div>${report.households.length?`<div class="meter-stack">${report.households.map(h=>`<div><div class="split-line"><span class="name">${E(h.name)}</span><span class="value">${currency(h.cost_cents)}</span></div><div class="meter-track" style="margin-top:10px"><span style="width:${report.totals.cost_cents?Math.max(1,Math.round(h.cost_cents/report.totals.cost_cents*100)):0}%"></span></div></div>`).join('')}</div><div class="mini-stat"><span class="muted">Gesamtkosten</span><b>${currency(report.totals.cost_cents)}</b></div>`:empty('⌂','Keine Haushalte','Legt zunächst Wohneinheiten an.')}</section>
-  ${noHouse||!db.meters.length||!db.invoices.length?`<section class="card"><div class="card-head"><h2>In drei Schritten starten</h2></div><div class="legend-list"><div>① <b>Haushalte</b> mit Fläche und Personen anlegen</div><div>② <b>Zähler</b> und Ablesewerte erfassen</div><div>③ <b>Rechnungen</b> samt Umlageschlüssel hinterlegen</div></div><p class="report-footnote">Danach erzeugt die Jahresabrechnung automatisch Kostenanteile, Nachzahlungen und Guthaben.</p><button class="btn secondary" style="margin-top:15px" data-nav="report">Zur Jahresabrechnung →</button></section>`:'<button class="btn secondary" data-nav="report">Zur Jahresabrechnung →</button>'}</div></div>`;
+  <div class="stack"><section class="card"><div class="card-head"><div><h2>Kosten je Haushalt</h2><p>Abrechnungsjahr ${year}</p></div><button class="btn secondary small" data-nav="report">Jahresabrechnung →</button></div>${report.households.length?`<div class="meter-stack">${report.households.map(h=>`<div><div class="split-line"><span class="name">${E(h.name)}</span><span class="value">${currency(h.cost_cents)}</span></div><div class="meter-track" style="margin-top:10px"><span style="width:${report.totals.cost_cents?Math.max(1,Math.round(h.cost_cents/report.totals.cost_cents*100)):0}%"></span></div></div>`).join('')}</div><div class="mini-stat"><span class="muted">Gesamtkosten</span><b>${currency(report.totals.cost_cents)}</b></div>`:empty('⌂','Keine Haushalte','Legt zunächst Wohneinheiten an.')}</section>
+  ${noHouse||!db.meters.length||!db.invoices.length?`<section class="card"><div class="card-head"><h2>In drei Schritten starten</h2></div><div class="legend-list"><div>① <b>Haushalte</b> mit Fläche und Personen anlegen</div><div>② <b>Zähler</b> und Ablesewerte erfassen</div><div>③ <b>Rechnungen</b> samt Umlageschlüssel hinterlegen</div></div><p class="report-footnote">Danach erzeugt die Jahresabrechnung automatisch Kostenanteile, Nachzahlungen und Guthaben.</p></section>`:''}</div></div>
+  <section class="card dashboard-wide"><div class="card-head"><div><h2>Aktuelle Rechnungen</h2><p>Die letzten erfassten Belege</p></div><button class="btn secondary small" data-nav="invoices">Alle anzeigen</button></div>${table(['Lieferant','Kategorie','Zeitraum','Betrag'],db.invoices.slice(0,5).map(i=>tr([`<b>${E(i.provider)}</b>`,kindBadge(i.kind),`${dateDE(i.period_start)} – ${dateDE(i.period_end)}`,`<b>${currency(i.amount_cents)}</b>`])),empty('▤','Keine Rechnungen','Erfasst Eure erste Rechnung.'))}</section>
+  <div data-slot="activity"></div>`;
 }
 function households(){return page('Haushalte','Wohneinheiten, Wohnfläche und Personenzahl verwalten.',addButton('household','Haushalt anlegen'))+`<section class="card">${table(['Haushalt','Wohnfläche','Personen','Status','Aktion'],db.households.map(h=>tr([`<strong>${E(h.name)}</strong>`,`${number(h.area_m2)} m²`,number(h.occupants),badge(h.active?'Aktiv':'Inaktiv',h.active?'':'neutral'),`<div class="table-actions">${editBtn('household',h.id)}${delBtn('households',h.id)}</div>`])),empty('⌂','Noch keine Haushalte','Für die Kostenverteilung zunächst Haushalte anlegen.',addButton('household','Haushalt anlegen')))}</section><div class="notice info" style="margin-top:18px">Wohnflächen und Personen werden in dieser Version als aktuelle Werte verwendet. Bei Bewohnerwechsel oder veränderten Flächen bitte getrennte Abrechnungszeiträume prüfen.</div>`;}
 function meters(){
-  const rows=db.meters.map(m=>{const hs=db.households.find(h=>h.id===m.household_id);const entries=db.readings.filter(r=>r.meter_id===m.id).sort((a,b)=>b.date.localeCompare(a.date));return tr([`<strong>${E(m.name)}</strong><div class="tiny muted">${E(m.code)}</div>`,badge(kinds[m.kind]||m.kind),m.role==='main'?badge('Hauptzähler','neutral'):E(hs?.name||'–'),entries.length?`${number(entries[0].value_milli/1000)} ${E(m.unit)}<div class="tiny muted">${dateDE(entries[0].date)}</div>`:'–',`<div class="table-actions"><button class="btn secondary small" data-add="reading" data-meter="${m.id}">Ablesen</button>${editBtn('meter',m.id)}${delBtn('meters',m.id)}</div>`]);});
+  const rows=db.meters.map(m=>{const hs=db.households.find(h=>h.id===m.household_id);const entries=db.readings.filter(r=>r.meter_id===m.id).sort((a,b)=>b.date.localeCompare(a.date));return tr([`<strong>${E(m.name)}</strong><div class="tiny muted">${E(m.code)}</div>`,kindBadge(m.kind),m.role==='main'?badge('Hauptzähler','neutral'):E(hs?.name||'–'),entries.length?`${number(entries[0].value_milli/1000)} ${E(m.unit)}<div class="tiny muted">${dateDE(entries[0].date)}</div>`:'–',`<div class="table-actions"><button class="btn secondary small" data-add="reading" data-meter="${m.id}">Ablesen</button>${editBtn('meter',m.id)}${delBtn('meters',m.id)}</div>`]);});
   const rd=db.readings.slice().sort((a,b)=>b.date.localeCompare(a.date)).slice(0,12).map(r=>{const m=db.meters.find(m=>m.id===r.meter_id);return tr([dateDE(r.date),E(m?.name||'?'),`${number(r.value_milli/1000)} ${E(m?.unit||'')}`,`<div class="table-actions">${editBtn('reading',r.id)}${delBtn('readings',r.id)}</div>`]);});
   return page('Zähler & Verbräuche','Haupt- und Unterzähler anlegen und Ablesungen dokumentieren.',addButton('meter','Zähler anlegen')+addButton('reading','Stand eintragen'))+`<section class="card"><div class="card-head"><div><h2>Zählerübersicht</h2><p>Zähler mit den letzten gespeicherten Ständen</p></div></div>${table(['Zähler','Art','Zuordnung','Letzter Stand','Aktion'],rows)}</section><section class="card" style="margin-top:20px"><div class="card-head"><h2>Letzte Ablesungen</h2></div>${table(['Datum','Zähler','Stand','Aktion'],rd)}</section><div class="notice info" style="margin-top:20px">Für eine verbrauchsbasierte Abrechnung sind Ablesungen am Anfang und Ende des Rechnungszeitraums nötig. Zwischenwerte können interpoliert werden; nach außen wird nie extrapoliert.</div>`;
 }
@@ -168,7 +180,7 @@ function tariffs(){
     addButton('tariff','Tarif oder Vertrag erfassen'))+
  '<section class="card">'+table(['Versorger','Kostenart','Gültigkeit / Laufzeit','Preis / Grundgebühr','Gasfaktoren','Kündigung','Aktion'],
  (db.tariffs||[]).map(t=>tr([
-   '<b>'+E(t.provider)+'</b>',E(kinds[t.kind]||t.kind),
+   '<b>'+E(t.provider)+'</b>',kindBadge(t.kind),
    'Ab '+dateDE(t.valid_from)+'<div class="tiny muted">Abrechnung: '+({monthly:'monatlich',annual:'jährlich',other:'abweichend'}[t.billing_frequency]||'jährlich')+'</div>'+(t.contract_start?'<div class="tiny muted">Start '+dateDE(t.contract_start)+'</div>':'')+
    (t.contract_end?'<div class="tiny muted">Ende '+dateDE(t.contract_end)+'</div>':''),
    t.kind==='internet'?'<strong>'+number(t.base_month_eur)+' € / Monat</strong><div class="tiny muted">Vertragspauschale'+
@@ -182,7 +194,7 @@ function tariffs(){
  '<div class="notice info" style="margin-top:18px">Gas: m³ am Zähler ablesen; Brennwert und Zustandszahl hier eintragen. Bei der Gasrechnung wird der Tarif gewählt, die Faktoren bleiben in der Rechnung historisch gespeichert. Die Gesamtkosten ergeben sich weiterhin aus dem tatsächlichen Rechnungsbetrag.</div>'+
  '<section class="card" style="margin-top:18px"><div class="card-head"><h2>Vertragsvergleich</h2></div><p class="muted">CHECK24 bietet einen externen Strom- und Gasvergleich. Eine automatische Tarifpreis-API ist derzeit nicht angebunden.</p><a href="https://www.check24.de/strom-gas/" target="_blank" rel="noopener noreferrer" class="btn secondary">Strom und Gas bei CHECK24 vergleichen ↗</a></section>';
 }
-function invoices(){return page('Rechnungen & Belege','Lieferantenrechnungen mit Abrechnungszeitraum, Umlage und optionaler PDF-Anlage.',addButton('invoice','Rechnung erfassen'))+`<section class="card">${table(['Rechnungssteller','Kategorie','Zeitraum','Umlage','Betrag','Beleg','Aktion'],db.invoices.map(i=>tr([`<b>${E(i.provider)}</b><div class="tiny muted">${E(i.invoice_number)}</div>`,E(kinds[i.kind]||i.kind),`${dateDE(i.period_start)}<br>${dateDE(i.period_end)}`,E(i.household_id?'Direkt':methods[i.distribution]||i.distribution),`<strong>${currency(i.amount_cents)}</strong>${i.kind==='gas'&&i.gas_calorific_kwh_m3?'<div class="tiny muted">Brennwert '+number(i.gas_calorific_kwh_m3)+' × '+number(i.gas_condition_factor)+'</div>':''}`,(i.attachment_file?`<a href="/api/attachment?id=${i.id}" class="inline-link">PDF ↧</a>`:'')+(i.paperless_document_id?paperlessPreviewLink(i.paperless_document_id):'')||'–',`<div class="table-actions">${editBtn('invoice',i.id)}${delBtn('invoices',i.id)}</div>`])),empty('▤','Noch keine Rechnungen','Für die Abrechnung zunächst Rechnungen erfassen.',addButton('invoice','Rechnung erfassen')))}</section><div class="notice info" style="margin-top:18px">Eine Rechnung zählt zu dem Jahr, in dem ihr Abrechnungszeitraum endet. Für eine rechtlich verbindliche Heizkostenabrechnung muss die Heizkostenverordnung gesondert geprüft werden.</div>`;}
+function invoices(){return page('Rechnungen & Belege','Lieferantenrechnungen mit Abrechnungszeitraum, Umlage und optionaler PDF-Anlage.',addButton('invoice','Rechnung erfassen'))+`<section class="card">${table(['Rechnungssteller','Kategorie','Zeitraum','Umlage','Betrag','Beleg','Aktion'],db.invoices.map(i=>tr([`<b>${E(i.provider)}</b><div class="tiny muted">${E(i.invoice_number)}</div>`,kindBadge(i.kind),`${dateDE(i.period_start)}<br>${dateDE(i.period_end)}`,E(i.household_id?'Direkt':methods[i.distribution]||i.distribution),`<strong>${currency(i.amount_cents)}</strong>${i.kind==='gas'&&i.gas_calorific_kwh_m3?'<div class="tiny muted">Brennwert '+number(i.gas_calorific_kwh_m3)+' × '+number(i.gas_condition_factor)+'</div>':''}`,(i.attachment_file?`<a href="/api/attachment?id=${i.id}" class="inline-link">PDF ↧</a>`:'')+(i.paperless_document_id?paperlessPreviewLink(i.paperless_document_id):'')||'–',`<div class="table-actions">${editBtn('invoice',i.id)}${delBtn('invoices',i.id)}</div>`])),empty('▤','Noch keine Rechnungen','Für die Abrechnung zunächst Rechnungen erfassen.',addButton('invoice','Rechnung erfassen')))}</section><div class="notice info" style="margin-top:18px">Eine Rechnung zählt zu dem Jahr, in dem ihr Abrechnungszeitraum endet. Für eine rechtlich verbindliche Heizkostenabrechnung muss die Heizkostenverordnung gesondert geprüft werden.</div>`;}
 function providerInstallmentsSection(){
  const schedules=(db.provider_installments||[]).slice().sort((a,b)=>b.valid_from.localeCompare(a.valid_from));
  const rows=schedules.map(p=>{
@@ -247,11 +259,11 @@ function reportPage(){
    <div class="report-total"><div><small class="muted">Abzurechnende Gesamtkosten</small><br><b>${currency(report.totals.cost_cents)}</b></div><div><small class="muted">Geleistete Vorauszahlungen</small><br><b>${currency(report.totals.paid_cents)}</b></div><div><small class="muted">${balanceView(report.totals.balance_cents).label}</small><br><b class="balance-${balanceView(report.totals.balance_cents).tone}">${balanceView(report.totals.balance_cents).value}</b></div></div>
    <h2>Verteilung nach Haushalt</h2>${table(['Haushalt','Fläche','Personen','Kosten','Vorauszahlung','Ergebnis','PDF'],hRows,empty('◎','Noch keine Daten','Erfasst erst Haushalte und Rechnungen.'))}
    <h2 style="margin-top:32px">Kostenarten</h2>${table(['Kostenart','Gesamtkosten'],Object.entries(report.kinds).map(([k,v])=>tr([E(kinds[k]||k),`<b>${currency(v)}</b>`])))}
-   <h2 style="margin-top:32px">Verteilte Rechnungen und Vertragspauschalen</h2>${table(['Lieferant','Zeitraum','Kostenart','Betrag'],report.invoices.map(i=>tr([E(i.provider)+(i.source==='monthly_contract'?'<div class="tiny muted">Automatische Monatspauschale</div>':''),`${dateDE(i.period_start)} – ${dateDE(i.period_end)}`,E(kinds[i.kind]||i.kind)+(i.gas?'<div class="tiny muted">'+number(i.gas.total_volume_m3)+' m³ → '+number(i.gas.total_energy_kwh)+' kWh</div>':''),currency(i.amount_cents)])))}
+   <h2 style="margin-top:32px">Verteilte Rechnungen und Vertragspauschalen</h2>${table(['Lieferant','Zeitraum','Kostenart','Betrag'],report.invoices.map(i=>tr([E(i.provider)+(i.source==='monthly_contract'?'<div class="tiny muted">Automatische Monatspauschale</div>':''),`${dateDE(i.period_start)} – ${dateDE(i.period_end)}`,kindBadge(i.kind)+(i.gas?'<div class="tiny muted">'+number(i.gas.total_volume_m3)+' m³ → '+number(i.gas.total_energy_kwh)+' kWh</div>':''),currency(i.amount_cents)])))}
    <p class="report-footnote">Ein positiver Saldo bedeutet Nachzahlung, ein negativer Saldo ein Guthaben. Die Verteilung basiert auf den hinterlegten Umlageschlüsseln und den Zählerdaten. Bei fehlerhaften oder fehlenden Werten wird die entsprechende Rechnung ausdrücklich nicht einberechnet. Jahreszuordnung nach Rechnungs-Periodenende. Dies ist eine private Rechenhilfe, keine geprüfte rechtsverbindliche Nebenkostenabrechnung.</p>
   </section>`;
 }
-function forecastPage(){return page('Kostenprognose','Was kostet das Haus in den nächsten Jahren? Szenarien statt erfundener Zukunftspreise.',`<button class="btn primary" data-run-forecast>↻ Prognose berechnen</button>`)+`<div class="forecast-grid"><section class="card"><div class="card-head"><div><h2>Szenarien-Vergleich</h2><p>Jahreskosten auf Basis des Abrechnungsjahres ${year}</p></div></div><div id="forecastChart">${empty('⌁','Prognose berechnen','Wählt rechts Eure Annahmen.')}</div></section><section class="card"><h2>Annahmen einstellen</h2><p class="muted tiny">Preise und Verbrauch lassen sich getrennt verändern.</p><div class="form-fields" style="display:grid;gap:18px;margin-top:20px"><div class="field"><label for="priceGrowth">Preissteigerung pro Jahr (%)</label><input id="priceGrowth" type="number" value="3" step="0.5" min="-50" max="100"></div><div class="field"><label for="consumptionGrowth">Verbrauchsänderung pro Jahr (%)</label><input id="consumptionGrowth" type="number" value="0" step="0.5" min="-50" max="100"></div><div class="field"><label for="forecastHorizon">Zeitraum</label><select id="forecastHorizon"><option value="1">1 Jahr</option><option value="3">3 Jahre</option><option value="5" selected>5 Jahre</option><option value="10">10 Jahre</option></select></div><button class="btn secondary" data-run-forecast>Berechnen</button></div><div class="notice info" style="margin-top:20px">Optimistisch = 2 Prozentpunkte weniger Preissteigerung; pessimistisch = 3 Prozentpunkte mehr. Diese Annahmen sind frei wählbar, keine Marktprognose.</div></section></div><section class="card" style="margin-top:20px"><h2>Voraussichtliche Kosten je Haushalt</h2><div id="forecastTable" style="margin-top:18px">${empty('⌁','Noch keine Berechnung','Prognose oben starten.')}</div></section>`;}
+function forecastPage(){return page('Kostenprognose','Was kostet das Haus in den nächsten Jahren? Szenarien statt erfundener Zukunftspreise.')+`<div class="forecast-grid"><section class="card"><div class="card-head"><div><h2>Szenarien-Vergleich</h2><p>Jahreskosten auf Basis des Abrechnungsjahres ${year}</p></div></div><div id="forecastChart">${empty('⌁','Prognose berechnen','Wählt rechts Eure Annahmen.')}</div></section><section class="card"><h2>Annahmen einstellen</h2><p class="muted tiny">Preise und Verbrauch lassen sich getrennt verändern.</p><div class="form-fields" style="display:grid;gap:18px;margin-top:20px"><div class="field"><label for="priceGrowth">Preissteigerung pro Jahr (%)</label><input id="priceGrowth" type="number" value="3" step="0.5" min="-50" max="100"></div><div class="field"><label for="consumptionGrowth">Verbrauchsänderung pro Jahr (%)</label><input id="consumptionGrowth" type="number" value="0" step="0.5" min="-50" max="100"></div><div class="field"><label for="forecastHorizon">Zeitraum</label><select id="forecastHorizon"><option value="1">1 Jahr</option><option value="3">3 Jahre</option><option value="5" selected>5 Jahre</option><option value="10">10 Jahre</option></select></div><button class="btn primary" data-run-forecast>Prognose berechnen</button></div><div class="notice info" style="margin-top:20px">Optimistisch = 2 Prozentpunkte weniger Preissteigerung; pessimistisch = 3 Prozentpunkte mehr. Diese Annahmen sind frei wählbar, keine Marktprognose.</div></section></div><section class="card" style="margin-top:20px"><h2>Voraussichtliche Kosten je Haushalt</h2><div id="forecastTable" style="margin-top:18px">${empty('⌁','Noch keine Berechnung','Prognose oben starten.')}</div></section>`;}
 function backupPage(){return page('Datensicherung','Eure Daten gehören Euch – lokal sichern, wiederherstellen und exportieren.',`<a class="btn primary" href="/api/backup">↓ Hauskosten als JSON</a>`)+`<div class="two-col"><section class="card"><h2>Lokale Sicherung herunterladen</h2><p class="muted">Eine JSON-Datei mit Stammdaten, Rechnungen, Zahlungen, Zählerständen und PDF-Belegen als eingebettete Daten. Privat aufbewahren!</p><a class="btn primary" style="margin-top:10px" href="/api/backup">Backup erstellen</a></section><section class="card"><h2>Sicherung wiederherstellen</h2><p class="muted">Achtung: Vorhandene Einträge werden vollständig ersetzt. Zuerst ein eigenes Backup herunterladen.</p><div class="field" style="margin:18px 0"><label for="restoreFile">Hauskosten-Backup (.json)</label><input type="file" id="restoreFile" accept=".json,application/json"></div><button class="btn danger" data-restore>Backup einspielen</button></section></div><div class="notice info" style="margin-top:20px"><b>HOM-Vollsicherung</b> · JSON umfasst nur die Hauskosten und Belege bis insgesamt 96 MiB. Für größere Datenbestände und alle lokalen Regeln, Benutzer und Bearbeitungsstände im HOM-Container <code>node src/snapshot.js /sicherung/hom-kopie</code> mit einem neuen Ziel im eingebundenen Sicherungsordner ausführen. Wiederherstellung und Datenschutz siehe README.</div>`;}
 
 function usersPage(){
@@ -438,8 +450,8 @@ function settingsPage(){
   '<button class="btn secondary" type="button" data-document-routing>Zuordnung laden</button><div id="documentRoutingSettings"></div></section>'+
   '</div><div class="settings-area" id="area-learning" hidden><section class="card setting-card" id="learningPanel" aria-live="polite">Lernstand wird geladen …</section>'+
   '</div><div class="settings-area" id="area-mail" hidden>'+
-  '<section class="card setting-card"><h2>Gmail-Werbefilter</h2>'+
-  '<h3>Prüffortschritt</h3><progress id="mailRuleProgress" max="100" value="0" aria-label="Fortschritt der Gmail-Prüfung" hidden style="width:100%"></progress>'+
+  '<section class="card setting-card"><h2>Gmail-Prüfung</h2>'+
+  '<h3 class="subhead">Prüffortschritt</h3><progress id="mailRuleProgress" max="100" value="0" aria-label="Fortschritt der Gmail-Prüfung" hidden style="width:100%"></progress>'+
   '<p id="mailTriageStatus" role="status" style="white-space:pre-line"></p><div id="mailRulesEditor"></div>'+
   '<p class="muted">Die KI ordnet Mails nach ihrem Inhalt ein. Mit den Mailregeln bestimmst du, welche Mails bleiben und wann andere in den Papierkorb kommen.</p>'+
   '<button type="button" class="btn secondary" data-mail-triage="status">Status abrufen</button> '+
@@ -447,7 +459,7 @@ function settingsPage(){
   '<button type="button" class="btn secondary" data-mail-triage="full">Vollprüfung aller Mails</button>'+
   '<div id="mailLegacyCleanup" class="review-automation-row"><div><strong>Posteingang aufräumen</strong>'+
   '<div class="muted tiny">Ungelesene Werbung und Newsletter in die Werbeablage verschieben. Eindeutige Paketmeldungen bekannter Versender unter HOM-Paketstatus ablegen.</div></div>'+
-  '<button type="button" id="mailInboxCleanup" class="btn secondary" data-mail-triage="inbox" aria-pressed="false" disabled>Status wird geladen</button></div>'+
+  '<button type="button" id="mailInboxCleanup" class="btn secondary" data-mail-triage="inbox" aria-pressed="false" disabled hidden>Aufräumen aktivieren</button></div>'+
   '<ul id="mailTriageCandidates"></ul></section></div>';
 }
 function mailTriageStatus(state){
@@ -495,6 +507,7 @@ function renderMailTriage(state,status){
   const legacy=$('mailLegacyCleanup');
   if(legacy)legacy.hidden=Boolean(state.mailRules?.rules.enabled);
   const button=$('mailInboxCleanup');
+  button.hidden=false;
   button.disabled=!state.inboxCleanupAvailable;
   button.setAttribute('aria-pressed',String(state.inboxCleanup));
   button.textContent=state.inboxCleanup?'Aufräumen pausieren':state.inboxCleanupAvailable?'Aufräumen aktivieren':'Werbeablage erforderlich';
@@ -782,10 +795,11 @@ function render(){
   root.innerHTML=({dashboard,households,meters,tariffs,invoices,payments,report:reportPage,forecast:forecastPage,backup:backupPage,users:usersPage,settings:settingsPage,profile:profilePage}[view]||dashboard)();
   if(typeof loadSmart==='function'){
     const head=root.querySelector('.page-head');
-    if(view==='dashboard'&&head){
-      void renderMonthly(head);
-      if(isAdmin())void loadSmart('dashboard',head);
-      else if(account?.role==='user')void memberToday(head);
+    const slot=name=>root.querySelector('[data-slot="'+name+'"]');
+    if(view==='dashboard'&&slot('month')){
+      void renderMonthly(slot('month'));
+      if(isAdmin())void loadSmart('dashboard',slot('today'));
+      else if(account?.role==='user')void memberToday(slot('today'));
     }
     if(view==='invoices'&&isAdmin()&&head)void loadSmart('expenses',head);
   }
@@ -794,7 +808,7 @@ function render(){
   if(view==='forecast')runForecast().catch(e=>notify(e.message,true));
   if(view==='dashboard'&&isAdmin()){
     const activity=document.createElement('div');
-    root.querySelector('.dashboard-grid').before(activity);
+    root.querySelector('[data-slot="activity"]').append(activity);
     pollDashboardActivity(activity);
   }
 }
@@ -806,6 +820,7 @@ function field(name,label,type='text',opts={}){
  let content='';const required=opts.required===false?'':'required';const value=opts.value??'';
  if(type==='select')content=`<select name="${name}" id="fld-${name}" ${required}>${opts.empty===false?'':`<option value="">Bitte wählen</option>`}${optionHTML(opts.options||[],value)}</select>`;
  else if(type==='textarea')content=`<textarea name="${name}" id="fld-${name}" ${required}>${E(value)}</textarea>`;
+ else if(type==='file'&&opts.drop)content=`<div class="drop-zone"><input class="drop-input" name="${name}" id="fld-${name}" type="file" accept="application/pdf,.pdf" ${required}><span class="drop-text"><b>PDF hierher ziehen</b> oder <u>Datei auswählen</u></span><span class="drop-name" aria-live="polite"></span></div>`;
  else content=`<input name="${name}" id="fld-${name}" type="${type}" ${required} ${type==='number'?`min="${opts.min??0}" step="${opts.step??'any'}"`:''} ${type==='file'?'accept="application/pdf,.pdf"':''} ${value&&type!=='file'?`value="${E(value)}"`:''}>`;
  return `<div class="field ${opts.wide?'wide':''}" data-field="${name}"><label for="fld-${name}">${E(label)}</label>${content}${opts.help?`<div class="help">${E(opts.help)}</div>`:''}</div>`;
 }
@@ -814,7 +829,7 @@ function paperlessField(preset={}){
  return '<div class="field wide"><label>Archivbeleg (Paperless-ngx, optional)</label>'+
  '<input type="hidden" id="paperlessSelectedId" name="paperless_document_id" value="'+id+'">'+
  '<div class="paperless-attach-actions"><button type="button" class="btn secondary" data-paperless-open>Dokument aus Paperless wählen</button>'+
- '<button type="button" class="btn secondary" data-paperless-clear>Verknüpfung entfernen</button></div>'+
+ '<button type="button" class="btn secondary" data-paperless-clear'+(id?'':' hidden')+'>Verknüpfung entfernen</button></div>'+
  '<div class="help" id="paperlessSelectionInfo">'+(id?'Verknüpftes Archivdokument #'+id:'Noch kein Archivdokument ausgewählt')+
  ' · Keine PDF-Kopie in HOM</div></div>';
 }
@@ -840,12 +855,14 @@ function selectPaperlessDocument(id,title){
  if(!input)return;
  input.value=String(id);
  $('paperlessSelectionInfo').textContent='Verknüpft: '+title+' (#'+id+')';
+ const clear=document.querySelector('#formFields [data-paperless-clear]');if(clear)clear.hidden=false;
  $('paperlessDialog').close();
 }
 function clearPaperlessDocument(){
  if(!$('paperlessSelectedId'))return;
  $('paperlessSelectedId').value='';
  $('paperlessSelectionInfo').textContent='Keine Archivverknüpfung ausgewählt';
+ const clear=document.querySelector('#formFields [data-paperless-clear]');if(clear)clear.hidden=true;
 }
 async function verifyPaperlessPermissions(form){
  const id=form.elements.private_document_id.value;
@@ -892,14 +909,17 @@ function modalFields(type,preset={}) {
    field('reminder_days','Erinnerung ab (Tage vorher)','number',{value:42,min:0,step:1})+
    field('cancellation_done','Kündigung','select',{options:[{value:'0',label:'Offen'},{value:'1',label:'Erledigt'}],empty:false,value:'0'})+
    field('note','Bemerkung','textarea',{required:false,wide:true})+paperlessField(preset);
- case 'invoice':return field('provider','Rechnungssteller')+field('invoice_number','Rechnungsnummer','text',{required:false})+field('kind','Kostenart','select',{options:KindsOptions})+
-   field('gas_tariff_id','Gastarif für Brennwert und Zustandszahl','select',{required:false,options:(db.tariffs||[]).filter(t=>t.kind==='gas'&&t.gas_calorific_kwh_m3&&t.gas_condition_factor).map(t=>({value:t.id,label:t.provider+' · ab '+dateDE(t.valid_from)+' · '+number(t.gas_calorific_kwh_m3)+' kWh/m³ × '+number(t.gas_condition_factor)})),help:'Bei Gasabrechnung nach Zählerständen erforderlich. Faktoren werden in der Rechnung unveränderlich übernommen.'})+field('amount_eur','Gesamtbetrag der Rechnung (€)','number',{step:0.01})+field('period_start','Leistungszeitraum von','date',{value:ym})+field('period_end','Leistungszeitraum bis','date',{value:ye})+
+ case 'invoice':return field('provider','Rechnungssteller')+field('kind','Kostenart','select',{options:KindsOptions})+field('period_start','Leistungszeitraum von','date',{value:ym})+field('period_end','Leistungszeitraum bis','date',{value:ye})+field('amount_eur','Gesamtbetrag der Rechnung (€)','number',{step:0.01})+
+   field('gas_tariff_id','Gastarif für Brennwert und Zustandszahl','select',{required:false,options:(db.tariffs||[]).filter(t=>t.kind==='gas'&&t.gas_calorific_kwh_m3&&t.gas_condition_factor).map(t=>({value:t.id,label:t.provider+' · ab '+dateDE(t.valid_from)+' · '+number(t.gas_calorific_kwh_m3)+' kWh/m³ × '+number(t.gas_condition_factor)})),help:'Bei Gasabrechnung nach Zählerständen erforderlich. Faktoren werden in der Rechnung unveränderlich übernommen.'})+
    field('distribution','Umlageschlüssel','select',{options:Object.entries(methods).map(([value,label])=>({value,label})),empty:false,value:'area'})+
    field('household_id','Direkt einem Haushalt zuweisen (optional)','select',{options:hhOpts(),required:false})+
    field('common_key','Gemeinschaftsverbrauch nach','select',{options:[{value:'area',label:'Wohnfläche'},{value:'persons',label:'Personen'},{value:'equal',label:'Gleiche Teile'}],empty:false,value:'area',help:'Relevant bei Haupt- und Unterzählern.'})+
    `<div class="field wide hidden" id="customWeights"><label>Individuelle Gewichte pro Haushalt</label>${db.households.filter(h=>h.active).map(h=>`<div class="split-line" style="gap:10px;margin:5px 0"><span>${E(h.name)}</span><input style="max-width:110px" type="number" name="weight_${h.id}" value="1" min="0" step="any"></div>`).join('')}</div>`+
-   field('attachment','PDF-Rechnung (optional, max. 5 MB)','file',{required:false,wide:true})+
-   paperlessField(preset)+field('note','Bemerkung','textarea',{required:false,wide:true});
+   // Optional details stay folded so the required fields come first.
+   '<details class="field wide more-fields" id="invoiceMore"><summary>Weitere Angaben <span class="muted">· Rechnungsnummer, Beleg, Bemerkung</span></summary><div class="form-grid">'+
+   field('invoice_number','Rechnungsnummer','text',{required:false})+
+   field('attachment','PDF-Rechnung (optional, max. 5 MB)','file',{required:false,wide:true,drop:true})+
+   paperlessField(preset)+field('note','Bemerkung','textarea',{required:false,wide:true})+'</div></details>';
  case 'payment':return field('household_id','Haushalt','select',{options:hhOpts()})+field('date','Zahlungsdatum','date',{value:today})+field('amount_eur','Gezahlter Betrag (€)','number',{step:0.01})+
  field('note','Bemerkung','textarea',{value:'Einzelzahlung',required:false,wide:true,help:'Eine manuell erfasste Zahlung ersetzt den planmäßigen Dauerauftrag im selben Monat.'});
  case 'provider_installment':return field('tariff_id','Anbieter / Vertrag','select',{
@@ -922,7 +942,7 @@ function openModal(type,preset={},editId=null){
  if(['reading','meter','payment','invoice','standing_order'].includes(type)&&db.households.length===0){notify('Bitte zuerst einen Haushalt anlegen.',true);return;}
  if(type==='reading'&&!db.meters.length){notify('Bitte zuerst einen Zähler anlegen.',true);return;}
  if(type==='provider_installment'&&!db.tariffs.length){notify('Bitte zuerst einen Anbieter-Vertrag anlegen.',true);return;}
- modalType=type;editingID=editId;$('dialogTitle').textContent={household:'Haushalt anlegen',meter:'Zähler anlegen',reading:'Zählerstand erfassen',tariff:'Tarif erfassen',invoice:'Rechnung erfassen',payment:'Abschlag erfassen',standing_order:'Dauerauftrag anlegen / Betrag erhöhen',provider_installment:'Anbieter-Abschlag anlegen / erhöhen'}[type];$('formFields').className='form-grid';$('formFields').innerHTML=modalFields(type,preset);
+ modalType=type;editingID=editId;$('dialogTitle').textContent={household:'Haushalt anlegen',meter:'Zähler anlegen',reading:'Zählerstand erfassen',tariff:'Tarif erfassen',invoice:'Rechnung erfassen',payment:'Abschlag erfassen',standing_order:'Dauerauftrag anlegen / Betrag erhöhen',provider_installment:'Anbieter-Abschlag anlegen / erhöhen'}[type];$('dialogKicker').textContent={household:'Haus',meter:'Zähler',reading:'Zähler',tariff:'Verträge',invoice:'Finanzen',payment:'Finanzen',standing_order:'Finanzen',provider_installment:'Finanzen'}[type]||'Datenverwaltung';$('formFields').className='form-grid';$('formFields').innerHTML=modalFields(type,preset);
  if(editId){
   $('dialogTitle').textContent='Eintrag bearbeiten';
   const fields=$('entryForm').elements;
@@ -931,6 +951,7 @@ function openModal(type,preset={},editId=null){
   }
   if(type==='reading')fields.namedItem('value').value=String(preset.value_milli/1000);
   if(type==='invoice'){
+    if(preset.invoice_number||preset.note||preset.paperless_document_id||preset.attachment_file)$('invoiceMore').open=true;
     fields.namedItem('amount_eur').value=moneyInput(preset.amount_cents);
     const weights=JSON.parse(preset.custom_weights||'{}');for(const [key,val] of Object.entries(weights))if(fields.namedItem('weight_'+key))fields.namedItem('weight_'+key).value=String(val);
   }
@@ -993,8 +1014,16 @@ async function removeEntry(table,id){const name={households:'Haushalt',meters:'Z
 async function runForecast(){if(view!=='forecast')return;
  const price=$('priceGrowth')?.value||3,cons=$('consumptionGrowth')?.value||0,horizon=Number($('forecastHorizon')?.value||5);
  forecastResult=await api(`/api/forecast?year=${year}&price=${encodeURIComponent(price)}&consumption=${encodeURIComponent(cons)}`);
- const scenarios=forecastResult.scenarios,peak=Math.max(...scenarios.flatMap(s=>s.years.slice(0,horizon).map(y=>y.total_cents)),1);
- $('forecastChart').innerHTML=report.totals.cost_cents===0?empty('⌁','Noch keine Basisdaten','Erfasst zuerst Rechnungen für das gewählte Jahr.'): `<div class="forecast-bars">${scenarios[1].years.slice(0,horizon).map((d,i)=>`<div class="bar-column"><div class="bar" title="${d.year}: ${currency(d.total_cents)}" style="height:${Math.max(3,Math.round(d.total_cents/peak*220))}px"></div><small>${d.year}</small></div>`).join('')}</div><p class="chart-caption">Balken: Basis-Szenario · optimistisch und pessimistisch in der Tabelle</p><div class="legend-list" style="margin-top:15px">${scenarios.map(s=>`<div class="split-line"><span>${E(s.name)}</span><strong>${currency(s.years[horizon-1].total_cents)}</strong></div>`).join('')}</div>`;
+ const scenarios=forecastResult.scenarios,base=report.totals.cost_cents;
+ const peak=Math.max(base,...scenarios.flatMap(s=>s.years.slice(0,horizon).map(y=>y.total_cents)),1);
+ const euros=c=>new Intl.NumberFormat('de-DE',{style:'currency',currency:'EUR',maximumFractionDigits:0}).format(c/100);
+ // The actual year comes first in grey, so the growth of the basis scenario is visible; every bar carries its value.
+ const bar=(label,cents,actual)=>`<div class="bar-column${actual?' actual':''}"><span class="bar-value">${euros(cents)}</span><div class="bar" title="${E(label)}: ${currency(cents)}" style="height:${Math.max(3,Math.round(cents/peak*200))}px"></div><small>${E(label)}</small></div>`;
+ const last=horizon-1,lastYear=scenarios[0].years[last].year;
+ $('forecastChart').innerHTML=base===0?empty('⌁','Noch keine Basisdaten','Erfasst zuerst Rechnungen für das gewählte Jahr.'):
+   `<div class="forecast-bars">${bar(year+' (Ist)',base,true)}${scenarios[1].years.slice(0,horizon).map(d=>bar(String(d.year),d.total_cents)).join('')}</div>`+
+   `<p class="chart-caption">Grau: abgerechnete Kosten ${year} · Petrol: Basis-Szenario</p>`+
+   `<h3 class="forecast-subhead">Im Jahr ${lastYear}</h3><div class="legend-list">${scenarios.map(s=>`<div class="split-line"><span>${E(s.name)}</span><strong>${currency(s.years[last].total_cents)}</strong></div>`).join('')}</div>`;
  const basis=scenarios.find(s=>s.name==='Basis');
  const byHouse=table(['Haushalt','Basisjahr',...basis.years.slice(0,horizon).map(y=>String(y.year))],report.households.map(h=>tr([`<strong>${E(h.name)}</strong>`,currency(h.cost_cents),...basis.years.slice(0,horizon).map(y=>currency(y.households.find(x=>x.id===h.id)?.cost_cents||0))])));
  const scen=table(['Jahr',...scenarios.map(s=>s.name)],scenarios[0].years.slice(0,horizon).map((y,i)=>tr([`<strong>${y.year}</strong>`,...scenarios.map(s=>currency(s.years[i].total_cents))])));
@@ -1007,6 +1036,12 @@ async function restoreData(){const file=$('restoreFile')?.files?.[0];if(!file){n
 function register(){
  for(const y of Array.from({length:16},(_,i)=>new Date().getFullYear()-8+i))$('yearPick').add(new Option(y,y));$('yearPick').value=String(year);
  $('yearPick').addEventListener('change',e=>{year=Number(e.target.value);refresh();});
+ // Drop zone: show the chosen file name instead of the browser's own file button.
+ document.addEventListener('change',e=>{
+   if(!e.target.matches?.('.drop-input'))return;
+   const name=e.target.closest('.drop-zone')?.querySelector('.drop-name');
+   if(name)name.textContent=e.target.files?.[0]?'Ausgewählt: '+e.target.files[0].name:'';
+ });
  document.addEventListener('click',async e=>{
    const target=e.target.closest('button,a');if(!target)return;
    if(target.dataset.area){
