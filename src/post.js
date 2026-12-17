@@ -6,7 +6,7 @@ const {positiveId}=require('./paperless');
 const {parseDraft}=require('./post-correspondence');
 const {createRules}=require('./post-rules');
 const {invoiceQr}=require('./payment-qr');
-const {quickReview}=require('./receipt');
+const {quickReview,receipt}=require('./receipt');
 
 const statuses=['open','progress','waiting','done'];
 const priorities=['low','normal','high'];
@@ -317,6 +317,21 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
     ).run(review,archive,issue,digest,analysis,payment,isoNow(),row.scope,row.id);
   }
 
+  // Amount for the payment form when no payment could be confirmed: the AI's unconfirmed figure, or else a
+  // single explicit total line ("Gesamtbetrag: 119,00 €") read from the text. Only a suggestion: it
+  // fills the form, and a person confirms it before HOM treats it as a payment.
+  function paymentSuggestion(row,doc,result) {
+    const data=result.data;
+    if (result.payment||row.paid_at||data.type!=='invoice'||
+        ['paid','direct_debit'].includes(data.invoice_facts?.payment_status?.value)) return null;
+    if (data.payment_suggestion) return data.payment_suggestion;
+    let parsed;
+    try {parsed=receipt(doc,data);} catch {return null;}
+    if (!parsed.amount||parsed.disputed) return null;
+    return {amount_cents:parsed.amount,currency:'EUR',due:data.invoice_facts?.payment_due?.value||null,
+      recipient:data.payment_recipient||data.sender||null,source:'text',reason:'Aus der Zeile „'+parsed.source.slice(0,120)+'“ gelesen.'};
+  }
+
   function saveResult(row,doc,digest,result) {
     const s=row.scope;
     const issues=result.issues.slice();
@@ -359,7 +374,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
       (task.kind!=='pay'||!automaticPayment(row.id)&&!row.paid_at&&!issues.length)&&
       !dismissed_proposals.includes(task.kind)&&
       !tasks.some(existing=>existing.kind===task.kind||JSON.parse(existing.details||'{}').task_type===task.kind));
-    const analysis={...result.data,document_created:isoDate(String(doc.created||'').slice(0,10))?String(doc.created).slice(0,10):null,proposals,dismissed_proposals};
+    const analysis={...result.data,payment_suggestion:paymentSuggestion(row,doc,result),document_created:isoDate(String(doc.created||'').slice(0,10))?String(doc.created).slice(0,10):null,proposals,dismissed_proposals};
     setResult(row,review,archive,issues.join(' ')||null,digest,JSON.stringify(analysis),
       issues.length||manuallyConfirmedPayment?row.payment:newPayment);
     event(s,row.id,'HOME',review,issues.join(' ')||null);
@@ -1249,7 +1264,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
               recipient:old.analysis?.payment_recipient,...old.payment,invoice_date:old.analysis?.invoice_date},
               {...payment,invoice_date:invoiceDate});
           }
-          const analysis={...JSON.parse(latest.analysis||'{}'),invoice_number:invoice||null,invoice_date:invoiceDate,payment_recipient:recipient};
+          const analysis={...JSON.parse(latest.analysis||'{}'),invoice_number:invoice||null,invoice_date:invoiceDate,payment_recipient:recipient,payment_suggestion:undefined};
           db.prepare('UPDATE post_documents SET analysis=?,payment=?,updated=? WHERE scope=? AND id=?')
             .run(JSON.stringify(analysis),JSON.stringify(payment),isoNow(),s,id);
           db.prepare(

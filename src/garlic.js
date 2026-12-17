@@ -365,8 +365,23 @@ function validate(raw,content,today) {
         data.invoice_facts.payment_due={value:paymentDue,evidence:deadlineSource};
     } else {
       issues.add('Zahlbetrag, Währung oder Zahlungsempfänger sind nicht eindeutig belegt.');
+      // Keep the amount as an unconfirmed suggestion for the payment form, but only if it really occurs
+      // in the document. A person confirms it; it never becomes a payment by itself.
+      const everywhere=(ocr.match(/(?<![\d.,-])(?:\d{1,3}(?:\.\d{3})+|\d+)[,.]\d{2}(?![\d.,])/g)||[])
+        .map(amount=>Math.round(Number(amount.includes(',')?amount.replace(/\./g,'').replace(',','.'):amount)*100));
+      const settled=source&&/\bguthaben\b|\blastschrift\b|\bbereits\s+(?:bezahlt|beglichen|überwiesen)\b|\bwird\s+eingezogen\b/.test(source);
+      if (Number.isSafeInteger(amount_cents)&&amount_cents>0&&everywhere.includes(amount_cents)&&!settled) {
+        const reason=!source?'Keine eindeutige Textstelle zum Betrag gefunden.':
+          new Set(values).size>1?'In der Textstelle stehen mehrere Beträge.':
+          !values.includes(amount_cents)?'Der Betrag steht nicht in der zitierten Textstelle.':
+          typeof currency!=='string'||!Object.hasOwn(aliases,currency)||!aliases[currency].test(source)?'Die Währung ist nicht belegt.':
+          !data.payment_recipient?'Der Zahlungsempfänger ist nicht belegt.':'Zahlungsangaben sind nicht eindeutig.';
+        data.payment_suggestion={amount_cents,currency:Object.hasOwn(aliases,currency)?currency:'EUR',
+          due:isoDate(due)?due:null,recipient:data.payment_recipient||data.sender||null,source:'ai',reason};
+      }
     }
   }
+  if(['paid','direct_debit'].includes(data.invoice_facts?.payment_status?.value))delete data.payment_suggestion;
   if(payment&&(transferConflict(ocr)||['paid','direct_debit'].includes(data.invoice_facts?.payment_status?.value))){
     issues.add('Die Überweisung widerspricht einem Zahlungshinweis im Dokument. Bitte manuell prüfen.');
     payment=null;
