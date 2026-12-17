@@ -10,7 +10,7 @@ function pageRender(){
 test('Menü und Dokumentfunktionen sind vor dem ersten Abruf der Startseite geladen',()=>{
  const html=fs.readFileSync(path.join(__dirname,'..','public','index.html'),'utf8');
  const order=[...html.matchAll(/<script src="\/(.*?)" defer>/g)].map(m=>m[1]);
- for(const dependency of ['navigation.js','post-ui.js']){
+ for(const dependency of ['navigation.js','post-ui.js','smart.js']){
    assert.ok(order.includes(dependency)&&order.indexOf(dependency)<order.indexOf('app.js'));
  }
 });

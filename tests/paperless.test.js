@@ -155,3 +155,34 @@ test('Ähnliche Scans bleiben schreibgeschützt, fremde Tags und andere Rechnung
   assert.deepEqual(result.pairs[0].documents.map(d=>d.id),[1,2]);
   assert.ok(!JSON.stringify(result).includes('Zeile'));
 });
+
+test('Nur erlaubte Sach-Tags bei gleichem SHA-256 übernehmen und vor Papierkorb erneut prüfen',async()=>{
+  for(const variant of ['ok','user','rights','content','changed','linked','inbox','disabled','unknown']){
+    const docs=[1,2].map(id=>({id,modified:'2026-12-04T10:00:00Z',tags:[99,30,id===1?101:102],notes:[],custom_fields:[],
+      deleted_at:null,archive_serial_number:null,root_document:null,title:'Rechnung-'+id+'_ER',owner:4,
+      permissions:{view:variant==='rights'?[id]:[]},user_can_change:true,is_shared_by_requester:false,
+      versions:[{id,is_root:true,checksum:'a'.repeat(32)}]}));
+    const actions=[];
+    const send=async(url,o)=>{
+      if(url.pathname==='/api/documents/')return Response.json({next:null,results:docs});
+      const id=Number(url.pathname.split('/')[3]);
+      if(url.pathname.startsWith('/api/tags/'))return Response.json({id,name:variant==='user'?'Eric':'Sach-Tag',is_inbox_tag:variant==='inbox'});
+      if(url.pathname.endsWith('/download/'))return new Response(variant==='content'?String(id):'identisch');
+      if(o.method==='PATCH'){
+        actions.push('patch');
+        const doc=docs[id-1];
+        doc.tags=JSON.parse(o.body).tags;
+        doc.modified='2026-12-04T11:00:00Z';
+        if(variant==='changed')doc.owner=7;
+      }
+      if(o.method==='DELETE'){actions.push('trash');return new Response(null,{status:204});}
+      return Response.json(docs[id-1]);
+    };
+    if(variant==='unknown')delete docs[1].permissions;
+    const client=createClient({...cfg,HOM_POST_TAG_ID:'30',HOM_PAPERLESS_DUPLICATE_TRASH:'1',HOM_PAPERLESS_AUTO_DUPLICATES:'1'},send);
+    const moved=await client.autoTrashDuplicates(id=>variant==='linked'&&id===2,()=>true,undefined,undefined,
+      {ids:variant==='disabled'?[]:[101,102],users:['eric']});
+    assert.deepEqual(actions,variant==='ok'?['patch','trash']:variant==='changed'?['patch']:[],variant);
+    if(variant==='ok')assert.deepEqual(docs[moved[0].keep_id-1].tags,[30,99,101,102]);
+  }
+});

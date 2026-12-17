@@ -6,6 +6,7 @@ const {positiveId}=require('./paperless');
 const {parseDraft}=require('./post-correspondence');
 const {createRules}=require('./post-rules');
 const {invoiceQr}=require('./payment-qr');
+const {quickReview}=require('./receipt');
 
 const statuses=['open','progress','waiting','done'];
 const priorities=['low','normal','high'];
@@ -13,6 +14,8 @@ const documentScope=' FROM post_documents d WHERE scope=? AND visible=1 AND ';
 const newestUpdated=' ORDER BY updated DESC,id DESC';
 const cancellationEligible="COALESCE(json_extract(d.analysis,'$.type'),'')<>'invoice'";
 const filters={
+  technical:"review='failed'",
+  history:"review='passed' AND (paid_at IS NOT NULL OR json_extract(analysis,'$.invoice_facts.payment_status.value')='paid') AND json_extract(analysis,'$.invoice_date')<date('now','start of year') AND review_pending=0 AND NOT EXISTS (SELECT 1 FROM post_tasks t WHERE t.scope=d.scope AND t.document_id=d.id AND t.status<>'done') AND coalesce(json_array_length(analysis,'$.proposals'),0)=0",
   new:"review IN ('queued','running')",
   review:"review IN ('manual','failed')",
   open:"EXISTS (SELECT 1 FROM post_tasks t WHERE t.document_id=d.id AND t.scope=d.scope AND t.status<>'done')",
@@ -64,7 +67,7 @@ function archiveState(doc) {
   return doc.has_file?'complete':'metadata';
 }
 
-function createWorkflow({db,atomic,paperless,approved,correspondence,config=process.env,garlic=createGarlic(config),automaticOverride,documentRouting}) {
+function createWorkflow({db,atomic,paperless,approved,correspondence,config=process.env,garlic=createGarlic(config),automaticOverride,documentRouting,expenses}) {
   db.exec(
     "CREATE TABLE IF NOT EXISTS post_documents ("+
     "scope TEXT NOT NULL, id INTEGER NOT NULL, title TEXT NOT NULL, modified TEXT NOT NULL, visible INTEGER NOT NULL DEFAULT 1, "+
@@ -119,15 +122,16 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
   }
   function routeFor(s,raw,analysis){
     const route=documentRouting?.proposal(raw,analysis);
-    if(!route?.unmatched)return route;
+    if(!documentRouting||route?.target||analysis?.type!=='invoice'||route?.origin==='scanner'&&!route.unmatched)return route;
     const ref=documentRouting.learningCandidate(raw,analysis);
-    if(!ref)return route;
     const stats=learning.route(s,raw,analysis,ref,documentRouting.targets());
     if(!stats)return route;
     const reason=stats.conflict?'Verschiedene Zuordnungen. Bitte selbst auswählen.':
       stats.inactive?'Gelerntes Ziel ist inaktiv.':stats.target?'Aus '+stats.count+' bestätigten Rechnungen gelernt':
         stats.count+' von '+learning.threshold+' passenden Rechnungen bestätigt';
-    return {...route,target:stats.target||null,learned:true,reason};
+    const advice=stats.suggestion?stats.basis+' · '+stats.count+' ähnliche Belege · bitte bestätigen':reason;
+    return {...route,target:stats.target||null,suggestion:stats.suggestion,learned:true,reason:advice,
+      confidence:stats.conflict?'Widerspruch':stats.target?'Hoch':stats.count>=3?'Mittel':'Gering'};
   }
   const reviewMode=config.HOM_POST_HUMAN_REVIEW==='1';
   const pilot=String(config.HOM_POST_REVIEW_IDS||'').trim();
@@ -239,6 +243,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
     });
   }
 
+  let regularSinceRetry=0;
   function take(s) {
     return atomic(()=>{
       const now=Date.now();
@@ -246,9 +251,10 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
         "SELECT * FROM post_documents WHERE scope=? AND visible=1 AND "+
         "((review='queued' AND retry_at<=?) OR (review='running' AND lease_until<=?) OR "+
         "(review='failed' AND retry_at<=? AND issue IN ('Garlic ist zurzeit nicht erreichbar.','Garlic hat das Zeitlimit überschritten.'))) "+
-        "ORDER BY review_priority DESC,(review='failed'),CASE WHEN review='failed' THEN retry_at END,id DESC LIMIT 1"
-      ).get(s,now,now,now);
+        "ORDER BY (review_priority=2) DESC,CASE WHEN ? THEN (review<>'failed') ELSE (review='failed') END,review_priority DESC,CASE WHEN review='failed' THEN retry_at END,id DESC LIMIT 1"
+      ).get(s,now,now,now,Number(regularSinceRetry>=4));
       if (!row) return null;
+      regularSinceRetry=row.review==='failed'?0:regularSinceRetry+1;
       row.lease=randomUUID();
       db.prepare("UPDATE post_documents SET review='running',lease=?,lease_until=?,updated=? WHERE scope=? AND id=?")
         .run(row.lease,now+600000,isoNow(),s,row.id);
@@ -312,6 +318,23 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
     return review;
   }
 
+  function bookIfEligible(row,raw,analysis){
+    if(!expenses||!documentRouting||analysis.type!=='invoice')return;
+    const target=documentRouting.assigned(row.scope,row.id)?.target;
+    const proposed=target&&routeFor(row.scope,raw,analysis)?.target;
+    if(!proposed||target.kind!==proposed.kind||target.id!==proposed.id)return;
+    db.exec('SAVEPOINT hom_booking');
+    try{
+      const invoice=expenses.automatic(row.scope,raw,analysis,target,today());
+      if(invoice)event(row.scope,row.id,'HOM','expense_booked',String(invoice));
+      db.exec('RELEASE hom_booking');
+      return invoice;
+    }catch{
+      db.exec('ROLLBACK TO hom_booking; RELEASE hom_booking');
+      event(row.scope,row.id,'HOM','expense_review');
+    }
+  }
+
   async function process(row) {
     track(null,row.id,'Dokument im Archiv prüfen');
     try {
@@ -354,7 +377,8 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
       const cacheKey=hash({digest,prompts:reviewPrompts,date:reviewDate,model:garlic.model,version:5,ruleKey});
       db.prepare('DELETE FROM post_analysis_parts WHERE scope=? AND document_id=? AND cache_key<>?').run(row.scope,row.id,cacheKey);
       track(null,row.id,'Vollständigen Dokumentinhalt prüfen');
-      let result=await analyzeDocument(garlic,input,reviewPrompts,reviewDate,()=>{
+      const local=row.review_priority!==2&&!row.payment&&!row.paid_at&&(quickReview(input,reviewDate)||expenses?.recurring(row.scope,raw,reviewDate));
+      let result=local||await analyzeDocument(garlic,input,reviewPrompts,reviewDate,()=>{
         if (!ready()||scope()!==row.scope) return false;
         return Boolean(db.prepare('UPDATE post_documents SET lease_until=? WHERE scope=? AND id=? AND visible=1 AND lease=?')
           .run(Date.now()+600000,row.scope,row.id,row.lease).changes);
@@ -430,6 +454,8 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
           if(route?.target&&(route.origin==='mail'||review==='passed'))
             documentRouting.assign(row.scope,row.id,route.target,route.learned?'HOM-Lernmuster':'HOM-Regel');
         }
+        if(local)event(row.scope,row.id,'HOME','local_review');
+        if(review==='passed'&&!managed(row.id))bookIfEligible(row,archived,result.data);
         track('analyzed',row.id,'Neue Dokumentenprüfung abgeschlossen');
         db.prepare('DELETE FROM post_analysis_parts WHERE scope=? AND document_id=?').run(row.scope,row.id);
         if (!managed(row.id)) event(row.scope,row.id,'HOME',archived.title!==confirmed.title?'title_updated':'title_skipped',
@@ -493,7 +519,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
     })().finally(()=>{
       current=null;
       if(timer&&automatic&&ready()&&scope()===s&&!lastError&&!batchFailed){
-        const next=db.prepare("SELECT 1 FROM post_documents WHERE scope=? AND visible=1 AND review='queued' AND retry_at<=? AND attempts=0 LIMIT 1").get(s,Date.now());
+        const next=db.prepare("SELECT 1 FROM post_documents WHERE scope=? AND visible=1 AND retry_at<=? AND ((review='queued' AND attempts=0) OR (review='failed' AND issue IN ('Garlic ist zurzeit nicht erreichbar.','Garlic hat das Zeitlimit überschritten.'))) LIMIT 1").get(s,Date.now());
         if(next){
           clearTimeout(backlogTimer);
           backlogTimer=setTimeout(()=>{backlogTimer=null;if(automatic)sync(false,false);},5000);
@@ -552,7 +578,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
         .map(job=>({...job,status:job.retry_at>Date.now()?'retry':'waiting'}));
     }
     return {items:[...inFlight.slice(offset,offset+limit),...queued],total:inFlight.length+total,
-      page,page_size:limit,recent:recent.filter(matches),progress:processingProgress(),automatic,running:Boolean(current)};
+      page,page_size:limit,timing:documentsAllowed?require('./post-insights').timing(db,scope()):null,recent:recent.filter(matches),progress:processingProgress(),automatic,running:Boolean(current)};
   }
 
   function recheckAll(actor) {
@@ -665,6 +691,10 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
     if(routing&&current){
       routing.expense=documentRouting.expense(raw,doc.analysis,assignment??suggestion);
       routing.learning=documentRouting.learningCandidate(raw,doc.analysis);
+      if(expenses&&row.review==='passed'&&!routing.expense&&!row.review_pending&&assignment?.target&&doc.analysis?.type==='invoice'){
+        routing.booking=expenses.preview(row.scope,raw,doc.analysis,assignment.target);
+        if(!routing.booking)routing.bookingNote='Für eine neue Ausgabe fehlen die Paperless-Freigabe oder eindeutige Rechnungsdaten, oder die Rechnung ist bereits erfasst.';
+      }
     }
     return {...doc,url:raw.url,tasks,routing,hints,payment_revision:current?version:null,payment_qr:paymentQr,review_control:managed(row.id)?{
       pending:Boolean(row.review_pending)||!decision, stale:!fresh,
@@ -675,6 +705,63 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
       mail_ready:Boolean(correspondence?.ready),mail_error:correspondence?.status()||null,
       history:db.prepare('SELECT actor,event,detail,at FROM post_events WHERE scope=? AND document_id=? ORDER BY id DESC LIMIT 100').all(row.scope,row.id)};
   }
+
+  async function bookExpense(body,actor){
+    const {row,raw}=await accessible(body.id);
+    if(!currentAnalysis(row,raw)||row.review!=='passed'||row.review_pending||revision(row,raw)!==body.analysis_revision)
+      throw error('Die Dokumentenprüfung ist nicht mehr aktuell.',409);
+    const target=documentRouting.assigned(row.scope,row.id)?.target;
+    return atomic(()=>{
+      const saved=expenses.book(row.scope,raw,viewDocument(row).analysis,target,body,actor);
+      event(row.scope,row.id,actor,'expense_booked',String(saved.id));
+      return saved;
+    });
+  }
+
+  async function learnHistory(after=0){
+    const s=requireAccess();
+    if(!learning.enabled(s))throw error('Lernen ist pausiert.',409);
+    if(!Number.isSafeInteger(after)||after<0)throw error('Ungültiger Startpunkt.');
+    const batch=db.prepare("SELECT r.document_id AS id FROM post_document_routing r JOIN post_documents d ON d.id=r.document_id AND d.scope=r.scope "+
+      "WHERE r.scope=? AND r.document_id>? AND d.visible=1 AND d.review IN ('passed','manual') AND json_extract(d.analysis,'$.type')='invoice' "+
+      "AND r.actor NOT IN ('HOM-Regel','HOM-Lernmuster') AND NOT EXISTS (SELECT 1 FROM post_learning l WHERE l.scope=r.scope AND l.document_id=r.document_id AND l.topic='assignment') "+
+      "ORDER BY r.document_id LIMIT 31").all(s,after);
+    const result={added:0,skipped:0,next:batch.length>30?batch[29].id:null};
+    for(const entry of batch.slice(0,30)){
+      let doc;
+      try{doc=await accessible(entry.id);}catch(e){if(![403,404].includes(e.status))throw e;}
+      if(s!==requireAccess()||!learning.enabled(s))throw error('Freigabe oder Lernmodus geändert.',409);
+      const assignment=documentRouting.assigned(s,entry.id);
+      if(!doc||!assignment?.target||['HOM-Regel','HOM-Lernmuster'].includes(assignment.actor)||!currentAnalysis(doc.row,doc.raw)){
+        result.skipped++;continue;
+      }
+      const a=viewDocument(doc.row).analysis;
+      const ref=documentRouting.proposal(doc.raw,a)?.unmatched&&documentRouting.learningCandidate(doc.raw,a);
+      if(learning.assign(doc.row,doc.raw,a,ref,assignment.target))result.added++;
+      else result.skipped++;
+    }
+    return result;
+  }
+
+  function retryTechnical(actor){
+    const s=requireAccess();
+    if(!garlic.ready)throw error('Garlic ist nicht eingerichtet.',503);
+    const queued=atomic(()=>{
+      const rows=db.prepare("UPDATE post_documents SET review='queued',retry_at=0,attempts=0,issue=NULL,updated=?,review_priority=1 "+
+        "WHERE scope=? AND id IN (SELECT id FROM post_documents WHERE scope=? AND visible=1 AND review='failed' AND retry_at<=? "+
+        "AND issue IN ('Garlic ist zurzeit nicht erreichbar.','Garlic hat das Zeitlimit überschritten.') ORDER BY retry_at,id LIMIT 20) RETURNING id").all(isoNow(),s,s,Date.now());
+      for(const row of rows)event(s,row.id,actor,'manual_retry');
+      return rows.length;
+    });
+    if(queued){if(current)current.finally(()=>sync());else sync();}
+    return {queued};
+  }
+
+  function smartOverview(){
+    const s=requireAccess();
+    return require('./post-insights').overview(db,s,today(),reviewMode?humanPayments:filters.payments,learningOverview(),expenses.list(s));
+  }
+  const removeExpenseRule=key=>expenses.remove(requireAccess(),key);
 
   async function assignDocument(id,body,actor){
     if(!documentRouting)throw error('Belegzuordnung ist nicht eingerichtet.',503);
@@ -688,7 +775,8 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
       const analysis=viewDocument(row).analysis;
       const ref=currentAnalysis(row,raw)&&body.analysis_revision===revision(row,raw)&&
         documentRouting.proposal(raw,analysis)?.unmatched&&documentRouting.learningCandidate(raw,analysis);
-      learning.assign(row,raw,analysis,ref,body.remember===true?null:selected.target);
+      const valid=currentAnalysis(row,raw)&&body.analysis_revision===revision(row,raw);
+      learning.assign(row,raw,analysis,ref,valid&&body.remember!==true?selected.target:null);
       if(body.remember===true){
         documentRouting.learn(raw,analysis,body.target);
       }
@@ -777,10 +865,12 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
       db.prepare('UPDATE post_documents SET review_pending=0,analysis=?,updated=? WHERE scope=? AND id=?')
         .run(JSON.stringify(data),at,s,id);
       event(s,id,actor,'review_decision',choice);
-      return {request_id,metadata};
+      const booked=choice!=='none'&&latest.review==='passed'&&currentAnalysis(latest,raw)&&bookIfEligible(latest,raw,data);
+      return {request_id,metadata,booked};
     });
     let notice='Prüfentscheidung gespeichert.';
     if (write_metadata&&decision.metadata==='pending') notice=await archiveMetadata(row,raw,request_id,actor);
+    if(decision.booked)notice+=' Ausgabe automatisch gebucht.';
     return {ok:true,notice};
   }
 
@@ -1209,7 +1299,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
     if (automatic) start();
     else stopDiscovery();
   }
-  return {status,listRules,saveRule,learningOverview,changeLearning,listAiTasks,runJobs,actionableCount,queue,overview,memberTasks,reviewBatch,detail,assignDocument,preview,correspond,change,prompts,savePrompts,recheckAll,sync,start,stop,setAutomatic};
+  return {status,listRules,saveRule,learningOverview,changeLearning,learnHistory,retryTechnical,smartOverview,bookExpense,removeExpenseRule,listAiTasks,runJobs,actionableCount,queue,overview,memberTasks,reviewBatch,detail,assignDocument,preview,correspond,change,prompts,savePrompts,recheckAll,sync,start,stop,setAutomatic};
 }
 
 module.exports={createWorkflow,documentMailContacts};

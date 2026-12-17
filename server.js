@@ -27,7 +27,7 @@ const documentRouting=require('./src/document-routing').createDocumentRouting(db
 if(!auth.enabled && !['127.0.0.1','localhost','::1'].includes(HOST)) {
   throw new Error('NAS-/Netzwerkbetrieb ohne eingerichteten Administrator ist aus Sicherheitsgründen gesperrt. Bitte HOM_PASSWORD_HASH für die Ersteinrichtung hinterlegen.');
 }
-const kinds=['strom','gas','wasser','abwasser','heizung','warmwasser','muell','versicherung','grundsteuer','internet','sonstiges'];
+const kinds=['strom','gas','wasser','abwasser','heizung','warmwasser','muell','versicherung','grundsteuer','internet','lebensmittel','sonstiges'];
 const distributions=['meter','area','persons','equal','custom'];
 const send=(res,status,data)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(data));};
 function sendPaperlessPreview(res,binary,{sandbox=true}={}){
@@ -163,7 +163,9 @@ function automaticOverride(key){
   const value=readAutomation.get(automationKeys[key])?.value;
   return value==='1'?true:value==='0'?false:undefined;
 }
-const post=createWorkflow({db,atomic,paperless,garlic,correspondence,documentRouting,approved:paperlessApproved,automaticOverride:automaticOverride('documents')});
+const {createExpenses,duplicate:duplicateInvoice}=require('./src/post-expenses');
+const expenses=createExpenses({db,validate,insert,allowed:paperless.expenseAllowed,routing:documentRouting});
+const post=createWorkflow({db,atomic,expenses,paperless,garlic,correspondence,documentRouting,approved:paperlessApproved,automaticOverride:automaticOverride('documents')});
 const inboxCleanupKey='mail_tidy_inbox';
 const mailTriage=createMailTriage({db,garlic,automaticOverride:automaticOverride('gmail'),
   inboxCleanupOverride:readAutomation.get(inboxCleanupKey)?.value==='1',protectedCorrespondence:correspondence.isProtected});
@@ -184,6 +186,13 @@ function requirePaperlessApproval(){
   if(!paperlessApproved())fail('Paperless ist noch nicht freigegeben. Admin: Unter Hauseinstellungen zuerst ein bekanntes privates Archivdokument als Negativtest prüfen.',403);
 }
 const hasHomLink=require('./src/document-routing').createLinkCheck(db);
+const tagKey=()=> 'paperless_merge_tags_'+paperless.workflowScope();
+const mergeTags=()=>JSON.parse(readAutomation.get(tagKey())?.value||'[]');
+function safeMergeTags(){
+  const cfg=documentRouting.settings();
+  const users=db.prepare('SELECT username FROM auth_users').all().map(row=>row.username.toLowerCase());
+  return {ids:mergeTags().filter(x=>x!==cfg.scanner_tag&&x!==cfg.mail_tag),users};
+}
 const duplicateCleanupKey='paperless_duplicate_cleanup_last';
 let duplicateCleanupTimer,duplicateCleanupCurrent=null;
 let duplicateCleanupLast=null;
@@ -195,7 +204,7 @@ async function runDuplicateCleanup(){
   try{
     const moved=await paperless.autoTrashDuplicates(hasHomLink,paperlessApproved,
       ({keep_id,copy_id})=>console.info('[Paperless-Duplikate] Papierkorb:',copy_id,'Archiv:',keep_id),
-      progress=>Object.assign(duplicateCleanupCurrent,progress));
+      progress=>Object.assign(duplicateCleanupCurrent,progress),mergeTags().length?safeMergeTags():undefined);
     console.info('[Paperless-Duplikate] Lauf beendet:',moved.length,'verschoben');
   }catch(e){failed=true;console.error('[Paperless-Duplikate] Lauf abgebrochen:',e.message);}
   finally{
@@ -360,6 +369,29 @@ async function handle(req,res){
      }
      if (p==='/api/post'||p.startsWith('/api/post/')) {
        if (user?.role!=='admin') fail('Nur Administratoren dürfen den Dokumentenposteingang öffnen.',403);
+       if(p.startsWith('/api/post/smart/')){
+         if(!auth.enabled)fail('Administratorkonto erforderlich.',403);
+         requirePaperlessApproval();
+         const action=p.slice('/api/post/smart/'.length);
+         if(req.method==='GET'&&action==='overview')return send(res,200,{...post.smartOverview(),mergeTags:mergeTags()});
+         if(req.method!=='POST'||!allowedOrigins.has(req.headers.origin)||req.headers['content-type']?.split(';')[0]!=='application/json')
+           fail('Ungültige Anfrage.',403);
+         const body=await parseBody(req);
+         if(action==='learn')return send(res,200,await post.learnHistory(body.after));
+         if(action==='book')return send(res,201,await post.bookExpense(body,user.username));
+         if(action==='retry')return send(res,200,post.retryTechnical(user.username));
+         if(action==='forget-rule'){post.removeExpenseRule(body.key);return send(res,200,{ok:true});}
+         if(action==='merge-tags'){
+           if(!paperless.workflowScope()||!Array.isArray(body.ids)||body.ids.length>30||body.ids.some(x=>!Number.isSafeInteger(x)||x<=0))
+             fail('Bitte höchstens 30 gültige Tag-IDs eingeben.');
+           const cfg=documentRouting.settings();
+           if(body.ids.some(x=>x===cfg.mail_tag||x===cfg.scanner_tag||paperless.protectedTag(x)))
+             fail('Eingangs-, Freigabe- und Kategorietags sind geschützt.');
+           writeAutomation.run(tagKey(),JSON.stringify([...new Set(body.ids)]));
+           return send(res,200,{ok:true});
+         }
+         fail('Unbekannte Aktion.',404);
+       }
        if (p==='/api/post/learning'){
          if(!auth.enabled)fail('Das Lernzentrum erfordert ein Administratorkonto.',403);
          if(req.method==='GET')return send(res,200,post.learningOverview());
@@ -698,9 +730,9 @@ async function handle(req,res){
            const doc=await paperless.document(clean.paperless_document_id);
            clean.paperless_document_id=doc.id;
          }
-         if(table==='invoices'&&clean.invoice_number){
-           const duplicate=db.prepare('SELECT id FROM invoices WHERE provider=? AND invoice_number=?').get(clean.provider,clean.invoice_number);
-           if(duplicate)fail('Diese Rechnungsnummer ist bei diesem Rechnungssteller bereits erfasst.');
+         if(table==='invoices'&&(clean.invoice_number||clean.paperless_document_id)){
+           const duplicate=duplicateInvoice(db,clean);
+           if(duplicate)fail('Dieser Beleg oder diese Rechnungsnummer beim selben Anbieter ist bereits erfasst.');
          }
          const newId=atomic(()=>{
            const created=insert(table,clean);
@@ -724,9 +756,9 @@ async function handle(req,res){
            clean.gas_calorific_kwh_m3=existing.gas_calorific_kwh_m3;
            clean.gas_condition_factor=existing.gas_condition_factor;
          }
-         if(table==='invoices'&&clean.invoice_number){
-           const duplicate=db.prepare('SELECT id FROM invoices WHERE provider=? AND invoice_number=? AND id<>?').get(clean.provider,clean.invoice_number,entryId);
-           if(duplicate)fail('Diese Rechnungsnummer ist bei diesem Rechnungssteller bereits erfasst.');
+         if(table==='invoices'&&(clean.invoice_number||clean.paperless_document_id)){
+           const duplicate=duplicateInvoice(db,clean,entryId);
+           if(duplicate)fail('Dieser Beleg oder diese Rechnungsnummer beim selben Anbieter ist bereits erfasst.');
          }
          const keys=Object.keys(clean);
          const prior=atomic(()=>{

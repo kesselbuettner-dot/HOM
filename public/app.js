@@ -5,7 +5,7 @@ const currency=c=>new Intl.NumberFormat('de-DE',{style:'currency',currency:'EUR'
 const number=n=>new Intl.NumberFormat('de-DE',{maximumFractionDigits:3}).format(n||0);
 const dateDE=s=>s?new Date(`${s}T12:00:00`).toLocaleDateString('de-DE'):'–';
 const moneyInput=n=>((n||0)/100).toFixed(2);
-const kinds={strom:'Strom',gas:'Gas',wasser:'Wasser',abwasser:'Abwasser',heizung:'Heizung',warmwasser:'Warmwasser',muell:'Müll',versicherung:'Versicherung',grundsteuer:'Grundsteuer',internet:'Internet & Telefon',sonstiges:'Sonstige Kosten'};
+const kinds={strom:'Strom',gas:'Gas',wasser:'Wasser',abwasser:'Abwasser',heizung:'Heizung',warmwasser:'Warmwasser',muell:'Müll',versicherung:'Versicherung',grundsteuer:'Grundsteuer',internet:'Internet & Telefon',lebensmittel:'Lebensmittel',sonstiges:'Sonstige Kosten'};
 const methods={meter:'Nach Unterzählern',area:'Wohnfläche',persons:'Personen',equal:'Gleichmäßig',custom:'Individuelle Gewichte'};
 const labels={dashboard:'Übersicht',households:'Haushalte',meters:'Zähler & Stände',tariffs:'Tarife',invoices:'Rechnungen',payments:'Abschläge',report:'Jahresabrechnung',forecast:'Kostenprognose',backup:'Datensicherung',users:'Benutzerverwaltung',settings:'Hauseinstellungen',profile:'Mein Konto',post:'Dokumente & Aufgaben'};
 const KindsOptions=Object.entries(kinds).map(([value,label])=>({value,label}));
@@ -365,7 +365,7 @@ async function installWebUpdate(target){
 
 function learningPanel({enabled,threshold,items}){
   const rows=items.map(item=>{
-    const state=item.conflict?'Widerspruch':!enabled?'Pausiert':item.ready?
+    const state=item.conflict?'Widerspruch':!enabled?'Pausiert':item.advisory?'Nur Vorschlag':item.ready?
       (item.category==='assignment'?'Zuordnung möglich':'Prüfhinweis'):
       item.count>=threshold?'Ziel prüfen':'Sammelt Beispiele';
     return '<div class="learning-row"><div><strong>'+E(item.sender)+'</strong><div class="muted">'+
@@ -380,6 +380,8 @@ function learningPanel({enabled,threshold,items}){
     ' Manuelle Regeln haben Vorrang. Beim Pausieren bleiben die bisherigen Beispiele erhalten.</p>'+
     '<p>Nach '+threshold+' verschiedenen, gleich zugeordneten Rechnungen mit demselben Anbieter und derselben Vertrags- oder Kundennummer kann HOM neue Scans automatisch zuordnen. Bei Widersprüchen bleibt das Ziel offen.</p>'+
     '<p>Wiederholte Aufgabenauswahl und Korrekturen an Zahlungsdaten erzeugen Prüfhinweise. Zahlungswerte werden nie aus früheren Belegen übernommen.</p>'+
+    '<p>Ähnliche Belege ohne eindeutige Nummer liefern nur Vorschläge. Der nachträgliche Abgleich wertet manuelle Zuordnungen erneut aus, auch nach dem Vergessen. Er bucht keine Ausgaben.</p>'+
+    (enabled?'<button type="button" class="btn secondary small" data-smart="learn">Bisherige Zuordnungen auswerten</button>':'')+
     (rows.join('')||'<p class="notice info">Noch keine Lernbeispiele. Ordne eine geprüfte Scanrechnung zu oder bearbeite eine Aufgabe.</p>');
 }
 async function loadLearning(change){
@@ -645,6 +647,7 @@ async function renderDocumentCleanup(){
     '<section class="card" id="duplicateProgress" aria-live="polite">Automatikstatus wird geladen …</section>'+
     '<section class="card" id="duplicatePreview" role="status">Paperless wird nach exakten Duplikaten durchsucht …</section>';
   root.insertAdjacentHTML('beforeend','<section class="card"><h2>Ähnliche Scans</h2><p>Vergleicht die OCR-Texte der jüngsten 500 freigegebenen Dokumente. Nur zur Sichtprüfung, ohne Papierkorb-Aktion.</p><button id="similarScans" class="btn secondary" type="button">Texte vergleichen</button><div id="similarResults" role="status"></div></section>');
+  if(typeof loadSmart==='function')void loadSmart('tags',$('duplicateProgress'));
   const scan=$('similarScans'),results=$('similarResults');
   scan.onclick=async()=>{
     scan.disabled=true;
@@ -737,7 +740,7 @@ async function refreshDuplicateProgress(target){
     const {automatic,approved,current,last}=await api('/api/paperless/duplicate-progress');
     if(!target.isConnected)return;
     const reasons={notes:'Notizen',linked:'In HOM verknüpft',metadata:'Metadaten oder Schutzprüfung',different:'Dateiinhalt abweichend',changed:'Erneute Prüfung gestoppt'};
-    const counts=run=>E(run.checked+(run.total==null?'':' von '+run.total)+' geprüft · '+run.moved+' verschoben · '+run.skipped+' übersprungen')+
+    const counts=run=>E(run.checked+(run.total==null?'':' von '+run.total)+' geprüft · '+run.moved+' verschoben · '+run.skipped+' übersprungen'+(run.merged?' · '+run.merged+' Tag-Zusammenführungen':''))+
       (run.reasons?'<br><span class="muted">'+Object.entries(run.reasons).map(([key,n])=>E(reasons[key]+' ('+n+')')).join(' · ')+'</span>':'');
     const status=!automatic?'Automatik aus':!approved?'Wartet auf Paperless-Freigabe':
       current?(current.total==null?'Sucht Duplikatgruppen …':'Prüft gerade'): 'Automatik aktiv · stündlicher Lauf';
@@ -761,6 +764,15 @@ function render(){
   if(view==='myTasks'&&account?.role==='user'){renderMemberTasks();return;}
   if(view==='ki'&&isAdmin()){renderKiQueue();return;}
   root.innerHTML=({dashboard,households,meters,tariffs,invoices,payments,report:reportPage,forecast:forecastPage,backup:backupPage,users:usersPage,settings:settingsPage,profile:profilePage}[view]||dashboard)();
+  if(typeof loadSmart==='function'){
+    const head=root.querySelector('.page-head');
+    if(view==='dashboard'&&head){
+      void renderMonthly(head);
+      if(isAdmin())void loadSmart('dashboard',head);
+      else if(account?.role==='user')void memberToday(head);
+    }
+    if(view==='invoices'&&isAdmin()&&head)void loadSmart('expenses',head);
+  }
   if($('homSystem'))void loadSystemStatus($('homSystem'));
   if(view==='settings'&&isAdmin()){loadReviewAutomation();loadMailTriage();loadWebUpdate();}
   if(view==='forecast')runForecast().catch(e=>notify(e.message,true));

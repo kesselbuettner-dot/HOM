@@ -371,7 +371,9 @@ function createClient(config=process.env,send=globalThis.fetch){
       return {moved,unconfirmed:null,not_attempted:0};
     }finally{trashInProgress=false;}
   }
-  async function autoTrashDuplicates(hasHomLink,mayContinue,onMoved=()=>{},onProgress=()=>{}){
+  const protectedTag=id=>[...release,...categories,...workflowTag,...invoiceTags].includes(id);
+  async function autoTrashDuplicates(hasHomLink,mayContinue,onMoved=()=>{},onProgress=()=>{},merge={ids:[],users:[]}){
+    const mergeable=new Set(merge.ids.filter(id=>!protectedTag(id)));
     if(!automaticDuplicateTrash||!mayContinue())return [];
     const groups=await duplicatePreview(hasHomLink,Infinity);
     const moved=[];
@@ -387,18 +389,44 @@ function createClient(config=process.env,send=globalThis.fetch){
       const response=await request('/api/documents/'+id+'/download/',{original:true});
       return crypto.createHash('sha256').update(await limited(response,64*1024*1024)).digest('hex');
     }
-    function comparison(doc){
+    function comparison(doc,ignoreTags=false){
       const title=String(doc.title||'').replace(new RegExp('-'+Number(doc.id)+'(?=_[A-Z]{2}$)'),'');
       return JSON.stringify([title,doc.created,doc.correspondent,doc.document_type,doc.storage_path,doc.owner,
-        doc.is_shared_by_requester,[...doc.tags].sort((a,b)=>a-b),doc.permissions??null,doc.original_file_name,doc.mime_type]);
+        doc.is_shared_by_requester,ignoreTags?null:[...doc.tags].sort((a,b)=>a-b),doc.permissions??null,doc.original_file_name,doc.mime_type]);
     }
-    async function sameMetadata(keep,copy){
+    async function sameMetadata(keep,copy,allowMerge=false){
       const [a,b]=await Promise.all([keep,copy].map(entry=>json('/api/documents/'+entry.id+'/',{full_perms:true})));
-      return a.id===keep.id&&b.id===copy.id&&a.modified===keep.modified&&b.modified===copy.modified&&a.deleted_at===null&&b.deleted_at===null&&
+      const safe=a.id===keep.id&&b.id===copy.id&&a.modified===keep.modified&&b.modified===copy.modified&&a.deleted_at===null&&b.deleted_at===null&&
         a.user_can_change!==false&&b.user_can_change!==false&&b.is_shared_by_requester!==true&&
         Array.isArray(a.tags)&&Array.isArray(b.tags)&&Array.isArray(b.notes)&&!b.notes.length&&
         Array.isArray(b.custom_fields)&&!b.custom_fields.length&&b.archive_serial_number===null&&
-        originalChecksum(a)&&originalChecksum(a)===originalChecksum(b)&&comparison(a)===comparison(b);
+        originalChecksum(a)&&originalChecksum(a)===originalChecksum(b)&&comparison(a,true)===comparison(b,true);
+      if(!safe)return false;
+      if(comparison(a)===comparison(b))return true;
+      if(!allowMerge||!mergeable.size||!a.permissions||!b.permissions||a.owner===undefined||
+         a.user_can_change!==true||b.user_can_change!==true||a.is_shared_by_requester!==false||
+         !Array.isArray(a.notes)||a.notes.length||!Array.isArray(a.custom_fields)||a.custom_fields.length||a.archive_serial_number!==null)return false;
+      const union=[...new Set([...a.tags,...b.tags])].sort((x,y)=>x-y);
+      const differences=union.filter(id=>!a.tags.includes(id)||!b.tags.includes(id));
+      if(!differences.length||differences.some(id=>!mergeable.has(id)))return false;
+      return {union,differences,changed:a.tags.length!==union.length,metadata:comparison(a,true)};
+    }
+    async function combine(keep,copy,plan){
+      for(const id of plan.differences){
+        const tag=await json('/api/tags/'+id+'/');
+        if(tag.id!==id||typeof tag.name!=='string'||tag.is_inbox_tag!==false||merge.users.includes(tag.name.toLowerCase()))return false;
+      }
+      const current=await sameMetadata(keep,copy,true);
+      if(!current||JSON.stringify(current)!==JSON.stringify(plan)||hasHomLink(keep.id)||hasHomLink(copy.id)||!mayContinue())return false;
+      if(plan.changed){
+        const patched=await json('/api/documents/'+keep.id+'/',undefined,{tags:plan.union});
+        if(patched.id!==keep.id||!Number.isFinite(Date.parse(patched.modified)))return false;
+        keep.modified=patched.modified;
+        progress.merged=(progress.merged||0)+1;
+      }
+      const refreshed=await sameMetadata(keep,copy,true);
+      return refreshed&&refreshed.changed===false&&refreshed.metadata===plan.metadata&&
+        JSON.stringify(refreshed.union)===JSON.stringify(plan.union)?refreshed:false;
     }
     for(const group of groups){
       const keep=group.documents.find(doc=>doc.id===group.keep_id);
@@ -408,11 +436,18 @@ function createClient(config=process.env,send=globalThis.fetch){
         if(copy.id===keep.id)continue;
         if(copy.notes){checked(false,'notes');continue;}
         if(hasHomLink(copy.id)){checked(false,'linked');continue;}
-        if(!await sameMetadata(keep,copy)){checked(false,'metadata');continue;}
+        let plan=await sameMetadata(keep,copy,true);
+        if(!plan){checked(false,'metadata');continue;}
         keepHash??=await originalHash(keep.id);
         if(keepHash!==await originalHash(copy.id)){checked(false,'different');continue;}
+        if(plan!==true){
+          plan=await combine(keep,copy,plan);
+          if(!plan||hasHomLink(keep.id)||!mayContinue()){checked(false,'metadata');continue;}
+          if(keepHash!==await originalHash(keep.id)||keepHash!==await originalHash(copy.id)){checked(false,'different');continue;}
+        }
         const result=await trashDuplicates({confirm:'paperless-trash',groups:[{keep_id:keep.id,documents:[keep,copy]}]},hasHomLink,
-          async()=>mayContinue()&&await sameMetadata(keep,copy));
+          async()=>mayContinue()&&(plan===true?await sameMetadata(keep,copy):
+            !hasHomLink(keep.id)&&JSON.stringify(await sameMetadata(keep,copy,true))===JSON.stringify(plan)));
         if(result.unconfirmed)throw error('Papierkorb-Verschiebung unbestätigt: '+result.unconfirmed+'.',502);
         if(result.moved.length){
           await json('/api/documents/'+keep.id+'/');
@@ -488,6 +523,6 @@ function createClient(config=process.env,send=globalThis.fetch){
       return {...doc,metadata_error:true,naming_note:'Paperless konnte die Titeländerung nicht bestätigen ('+err.message+')'};
     }
   }
-  return {status,fingerprint,search,document,preview,privateProbe,workflowScope,workflowPage,workflowDocument,workflowPreview,routingOwners,similarScans,duplicatePreview,duplicateTrashEnabled,automaticDuplicateTrash,autoTrashDuplicates,trashDuplicates,memberDocumentIds,readableWorkflow,applyInvoiceMetadata,applyDocumentTitle};
+  return {expenseAllowed:allowed,protectedTag,status,fingerprint,search,document,preview,privateProbe,workflowScope,workflowPage,workflowDocument,workflowPreview,routingOwners,similarScans,duplicatePreview,duplicateTrashEnabled,automaticDuplicateTrash,autoTrashDuplicates,trashDuplicates,memberDocumentIds,readableWorkflow,applyInvoiceMetadata,applyDocumentTitle};
 }
 module.exports={createClient,positiveId,PRIVATE_HOST};

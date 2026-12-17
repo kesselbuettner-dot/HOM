@@ -1,6 +1,7 @@
 'use strict';
 const {createHash}=require('node:crypto');
 const {types,kinds}=require('./garlic');
+const {profile}=require('./receipt');
 
 const threshold=3;
 const normalize=s=>String(s??'').normalize('NFKC').toLowerCase().replace(/\s+/g,' ').trim();
@@ -42,15 +43,15 @@ function createLearning(db){
     if(!present(text,sender))return;
     const number=normalize(analysis.invoice_number);
     const verified=analysis.type==='invoice'&&number.length>=3&&number.length<=180&&/\d/.test(number)&&present(text,number);
-    if(ref&&!verified)return;
-    const pattern=JSON.stringify([sender,analysis.type,ref?.reference_kind,ref?.reference]);
+    if(ref&&ref.reference_kind!=='profile'&&!verified)return;
+    const pattern=JSON.stringify([sender,analysis.type,ref?.reference_kind,ref?.reference,...(ref?.reference_kind==='profile'?[ref.label]:[])]);
     return {pattern,sample:hash(verified?['invoice',number]:['text',text])};
   }
   function record(row,raw,analysis,topic,choice,ref){
     erase.run(row.scope,row.id,topic);
     if(!enabled(row.scope)||!row.digest||choice==null)return;
     const key=evidence(raw,analysis,ref);
-    if(key)upsert.run(row.scope,row.id,topic,key.pattern,key.sample,row.digest,JSON.stringify(choice));
+    if(key){upsert.run(row.scope,row.id,topic,key.pattern,key.sample,row.digest,JSON.stringify(choice));return true;}
   }
   function history(scope,raw,analysis,ref){
     if(!enabled(scope))return [];
@@ -59,16 +60,21 @@ function createLearning(db){
     return matches.all(scope,key.pattern,raw.id,key.sample);
   }
   function assign(row,raw,analysis,ref,target){
-    record(row,raw,analysis,'assignment',ref&&target?{kind:target.kind,id:target.id}:null,ref);
+    if(!target)return record(row,raw,analysis,'assignment',null);
+    const match=ref&&evidence(raw,analysis,ref)?ref:profile(raw,analysis);
+    return record(row,raw,analysis,'assignment',match?{kind:target.kind,id:target.id}:null,match);
   }
   function route(scope,raw,analysis,ref,targets){
+    if(!ref)ref=profile(raw,analysis);
     if(!ref)return null;
     const [stats]=history(scope,raw,analysis,ref);
     if(!stats)return null;
     if(stats.options>1)return {conflict:true,count:stats.n};
     const value=JSON.parse(stats.choice);
     const target=targets.find(t=>t.kind===value.kind&&t.id===value.id);
-    return {count:stats.n,target:stats.n>=threshold?target:null,inactive:!target};
+    const weak=ref.reference_kind==='profile';
+    return {count:stats.n,target:stats.n>=threshold&&!weak?target:null,inactive:!target,
+      suggestion:weak?target:null,basis:ref.label};
   }
   function task(row,raw,analysis,kind,accepted){
     if(kind!=='pay'&&Object.hasOwn(kinds,kind))record(row,raw,analysis,'task:'+kind,accepted);
@@ -79,17 +85,17 @@ function createLearning(db){
     }
   }
   function describe(stats,targets){
-    const [sender,type,kind,reference]=JSON.parse(stats.pattern);
+    const [sender,type,kind,reference,basis]=JSON.parse(stats.pattern);
     const [category,key]=stats.topic.split(':');
     const choice=JSON.parse(stats.choice);
     const target=category==='assignment'?targets.find(t=>t.kind===choice.kind&&t.id===choice.id):null;
-    const label=category==='assignment'?(kind==='contract'?'Vertrag':'Kunde')+' …'+reference.slice(-4):
+    const label=kind==='profile'?'Ähnlichkeit · '+basis:category==='assignment'?(kind==='contract'?'Vertrag':'Kunde')+' …'+reference.slice(-4):
       category==='field'?fields[key]:kinds[key];
     const result=stats.options>1?'Bitte prüfen':category==='assignment'?target?.name||'Ziel inaktiv':
       category==='field'?'Korrigiert':choice?'Übernommen':'Verworfen';
     return {id:hash([stats.pattern,stats.topic]),sender,type,category,key,label,result,count:stats.n,
       accepted:category==='task'&&choice===true&&stats.options===1,
-      conflict:stats.options>1,ready:stats.options===1&&stats.n>=threshold&&(category!=='assignment'||!!target)};
+      advisory:kind==='profile',conflict:stats.options>1,ready:stats.options===1&&stats.n>=threshold&&(category!=='assignment'||!!target)};
   }
   function hints(scope,raw,analysis){
     return history(scope,raw,analysis).filter(x=>x.n>=threshold&&x.options===1)
@@ -108,6 +114,6 @@ function createLearning(db){
     db.prepare('DELETE FROM post_learning WHERE scope=? AND pattern=? AND topic=?').run(scope,match.pattern,match.topic);
     return true;
   }
-  return {assign,route,task,corrections,hints,overview,change,threshold};
+  return {assign,route,task,corrections,hints,overview,change,threshold,enabled};
 }
 module.exports={createLearning};

@@ -3,7 +3,7 @@
 const postSections={
   human:'Prüfstapel',actionable:'Zu bearbeiten',
   open:'Offene Aufgaben',payments:'Offene Zahlungen',deadlines:'Fristen',cancellations:'Kündigung prüfen',
-  new:'Neue Dokumente',review:'Prüfbedarf',done:'Erledigte Vorgänge',all:'Alle Dokumente'
+  technical:'Technische Fehler',history:'Altbestand bezahlt',new:'Neue Dokumente',review:'Prüfbedarf',done:'Erledigte Vorgänge',all:'Alle Dokumente'
 };
 const postReview={
   queued:'Wartet auf KI-Prüfung',running:'Wird geprüft',passed:'Erfolgreich geprüft',
@@ -17,6 +17,7 @@ const postTypes={
   authority:'Behördenpost',reminder:'Mahnung',correspondence:'Korrespondenz',information:'Informationsschreiben',other:'Sonstiges'
 };
 const postEvents={
+  local_review:'Lokal geprüft',expense_booked:'Ausgabe gebucht',expense_review:'Buchung prüfen',
   review_decision:'Prüfentscheidung',review_metadata:'Paperless-Rückschreibung',title_updated:'Paperless-Titel aktualisiert',title_skipped:'Paperless-Titel beibehalten',proposal_discarded:'Vorschlag verworfen',
   discovered:'Dokument erfasst',queued_change:'Änderung erkannt',started:'Prüfung gestartet',
   manual:'Manuelle Prüfung erforderlich',passed:'KI-Prüfung abgeschlossen',retry:'Wiederholung geplant',
@@ -169,7 +170,7 @@ async function pollKiQueue(target){
       ' vorhandene Prüfergebnisse übernommen · '+Number(progress.analyzed)+' neue Prüfungen abgeschlossen.</p>'+
       '<p class="muted tiny">Zählung ab diesem Update. Übernommene Ergebnisse benötigen keine erneute KI-Anfrage. '+
       (progress.updated_at?'Letzte Verarbeitung: '+E(new Date(progress.updated_at).toLocaleString('de-DE')):'')+'</p></div>':'';
-    target.innerHTML=progressText+'<h2>Warteschlange ('+Number(result.total)+')</h2>'+postJobTable(result.items)+
+    target.innerHTML=(result.timing&&kiFilter!=='gmail'?'<div class="smart-box"><h2>Dokumente insgesamt</h2>'+smartTiming(result.timing,true)+'</div>':'')+progressText+'<h2>Warteschlange ('+Number(result.total)+')</h2>'+postJobTable(result.items)+
       '<div class="post-pager">'+(kiPage>1?pageButton('Zurück',kiPage-1):'')+
       '<span>Seite '+kiPage+' von '+pages+'</span>'+(kiPage<pages?pageButton('Weiter',kiPage+1):'')+'</div>'+
       '<h2>Letzte KI-Anfragen</h2><p class="muted tiny">Token/s stammen aus der Modellantwort oder dem Durchschnitt der abgeschlossenen Anfrage.</p>'+
@@ -455,6 +456,7 @@ function postDetail(doc){
   const routingCard=routing?'<section class="card"><h2>Belegzuordnung</h2><p><strong>'+
     E(routingTarget?.name||'Zuordnung prüfen')+'</strong></p><p>'+E(routing.assignment?
       'Bestätigt von '+routing.assignment.actor+' · '+postTime(routing.assignment.changed_at):routing.suggestion?.reason||'Zuordnung noch offen')+'</p>'+
+    (!routing.assignment&&routing.suggestion?.confidence?'<p class="notice info">'+E((routing.suggestion.suggestion?'Vorschlag · '+routing.suggestion.suggestion.name+' · ':'')+'Sicherheit · '+routing.suggestion.confidence)+'</p>':'')+
     '<form data-post-form="assignment" data-document-id="'+E(doc.id)+'"><input type="hidden" name="revision" value="'+E(routing.revision)+'"><input type="hidden" name="analysis_revision" value="'+E(routing.analysis_revision)+'">'+
     '<label>Ausgabe zuordnen <select name="target" required><option value="">Ziel auswählen</option>'+
       routing.targets.map(target=>'<option value="'+E(routingValue(target))+'"'+(routingValue(target)===routingValue(routingTarget)?' selected':'')+'>'+E(target.name)+'</option>').join('')+
@@ -469,7 +471,7 @@ function postDetail(doc){
     '<div class="post-status-grid">'+[['Dokumentenprüfung',postReview[doc.review]],['Vorgang',taskState],['Archiv',postArchive[doc.archive]]]
       .map(([label,text])=>'<div class="card"><div class="muted tiny">'+E(label)+'</div><strong>'+E(text)+'</strong></div>').join('')+
     '</div><div class="post-review-layout">'+postPreview(doc)+
-    '<div class="post-review-content">'+routingCard+learningHints(doc)+postDecisionForm(doc,changeable)+
+    '<div class="post-review-content">'+routingCard+(routing?.booking?bookingCard(doc):routing?.bookingNote?'<p class="notice info">'+E(routing.bookingNote)+'</p>':'')+learningHints(doc)+postDecisionForm(doc,changeable)+
     (postAiReturn?taskCard+reviewCard:doc.review_control?reviewCard+taskCard:doc.tasks.length?taskCard+reviewCard:reviewCard+taskCard)+'</div></div>'+
     '<section class="card post-history"><h2>Bearbeitungshistorie</h2>'+
     table(['Zeitpunkt','Bearbeitet von','Änderung','Details'],history?[history]:[],empty('◇','Noch keine Änderungen',''))+'</section>';

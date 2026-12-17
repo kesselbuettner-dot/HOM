@@ -108,3 +108,33 @@ test('Prüfhilfe aus echten Nutzeraktionen übernimmt weder Zahlwerte noch Aufga
   assert.equal(next.tasks.length,0);
   assert.equal((await workflow.detail(101)).hints.length,0);
 });
+
+test('Manuelle Historie wird einmal gelernt, ohne Vertragsnummer nur empfohlen',async t=>{
+  const {workflow,add,db,routing,north}=fixture(t);
+  const fields=id=>({content:'Muster GmbH\nRechnung vom 01.01.2026.\nR-'+id+'\nLieferstelle: Dorfstr. 12\nInternet\nDer Betrag wird per Lastschrift eingezogen.'});
+  for(const id of [101,102,103,104]){
+    await add(id,id,fields(id));
+    routing.assign('archive',id,north,id===104?'HOM-Regel':'Eric');
+  }
+  assert.deepEqual(await workflow.learnHistory(),{added:3,skipped:0,next:null});
+  assert.equal((await workflow.learnHistory()).added,0);
+  const doc=await add(105,105,fields(105));
+  assert.equal(doc.routing.assignment,null);
+  assert.equal(doc.routing.suggestion.suggestion.name,'Nord');
+  assert.equal(doc.routing.suggestion.confidence,'Mittel');
+  assert.equal(workflow.learningOverview().items[0].advisory,true);
+  assert.equal(db.prepare('SELECT count(*) n FROM invoices').get().n,0);
+  const other=await add(106,106,{content:fields(106).content.replace('12','15')});
+  assert.ok(!other.routing.suggestion?.suggestion);
+  workflow.changeLearning({enabled:false});
+  await assert.rejects(workflow.learnHistory(),/pausiert/);
+});
+test('Gezielter Neustart begrenzt sich auf fällige technische Fehler',async t=>{
+  const {workflow,db}=fixture(t);
+  for(let id=1;id<=24;id++)db.prepare("INSERT INTO post_documents(scope,id,title,modified,review,issue,retry_at) VALUES('archive',?,'Test','1','failed',?,?)")
+    .run(id,id===1?'Unklar':'Garlic ist zurzeit nicht erreichbar.',id===2?Date.now()+60000:0);
+  assert.equal(workflow.queue().timing.retry,22);
+  assert.equal(workflow.retryTechnical('Eric').queued,20);
+  assert.equal(db.prepare("SELECT count(*) n FROM post_documents WHERE review='failed'").get().n,4);
+  await workflow.sync();
+});
