@@ -49,12 +49,6 @@ main {padding:28px clamp(20px,3vw,42px) 48px}
 .stat .symbol {color:var(--accent)}
 .stat[data-nav=report] {color:white;background:#11595c;border-color:#11595c}
 .stat[data-nav=report] :is(.stat-label,.stat-meta,.symbol) {color:#d1f6ef}
-#homSystem {margin-bottom:16px;padding:18px 22px}
-#homSystem .card-head {margin-bottom:10px}
-#homSystem [role=status] {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:15px;overflow-wrap:anywhere}
-#homSystem p {font-size:12px;margin:0;line-height:1.65;color:var(--muted)}
-#homSystem strong {display:block;color:var(--ink);font-size:13px}
-#homSystem .notice {grid-column:1/-1;margin:0}
 .post-job-card .card-head h2 {margin:0}
 .post-job-card td:first-child,.post-inbox td:first-child {white-space:normal;overflow-wrap:anywhere;min-width:11rem}
 .post-inbox td:nth-child(3) {white-space:normal;overflow-wrap:anywhere;min-width:10rem}
@@ -62,7 +56,7 @@ main {padding:28px clamp(20px,3vw,42px) 48px}
 #kiFilter {max-width:100%;padding:8px;border:1px solid var(--line);border-radius:8px;background:white;color:var(--ink)}
 #kiQueueRows h2 {margin-top:20px}
 .post-tab,.settings-menu button {border-radius:9px;font-weight:600;font-size:13px}
-.post-tab[aria-pressed=true],.settings-menu button[aria-pressed=true] {background:var(--accent-dark);border-color:var(--accent-dark);color:#fff}
+.post-tab[aria-pressed=true] {background:var(--accent-dark);border-color:var(--accent-dark);color:#fff}
 .category-costs {display:grid;gap:16px;font-variant-numeric:tabular-nums}
 .category-costs .meter-track {height:7px;margin-top:7px}
 .category-costs .meter-track span {background:#218f89}
@@ -91,7 +85,7 @@ main {padding:28px clamp(20px,3vw,42px) 48px}
   .side-label {margin:11px 0 4px}
 }
 @media (max-width:1150px) {
-  .stat-grid,#homSystem [role=status] {grid-template-columns:repeat(2,minmax(0,1fr))}
+
   .year-label {font-size:0;gap:0}
   .year-label select {font-size:14px}
   .top-right {gap:10px}
@@ -138,7 +132,7 @@ main {padding:28px clamp(20px,3vw,42px) 48px}
   .stat-meta {font-size:11px}
   .stat-meta .symbol {display:none}
   .stat-value {font-size:clamp(16px,4.4vw,22px)}
-  #homSystem {padding:15px}
+
   .settings-menu,.post-tabs {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
   .settings-menu button,.post-tab {padding:8px 5px;min-height:44px;overflow-wrap:anywhere}
   .settings-menu button:last-child:nth-child(odd) {grid-column:1/-1}
@@ -188,3 +182,92 @@ main {padding:28px clamp(20px,3vw,42px) 48px}
   .data-table.stacked:not(:is(.post-inbox *,.post-job-card *)) .table-actions .btn {min-height:40px;flex:1}
   .table-wrap:has(> .data-table.stacked) {overflow-x:visible}
 }
+/* ---- Cost type colours: one fixed colour per type for bars, labels and meters ---- */
+:root {--kind-strom:#b8860b;--kind-gas:#e0742b;--kind-wasser:#2f86c9;--kind-abwasser:#5f7f99;--kind-heizung:#d1495b;--kind-warmwasser:#c2577f;--kind-muell:#6f8f3a;--kind-versicherung:#7a5fb8;--kind-grundsteuer:#8a6d4b;--kind-internet:#1b9aa0;--kind-lebensmittel:#3d9a5b;--kind-sonstiges:#7d8b90}
+.pill.kind-strom {background:#fdf3d6;color:#7a5800}
+.pill.kind-gas {background:#fde9dc;color:#9a4510}
+.pill.kind-wasser {background:#e2f0fb;color:#1d5f93}
+.pill.kind-abwasser {background:#e8eef3;color:#3f5a70}
+.pill.kind-heizung {background:#fbe5e8;color:#9b2c3b}
+.pill.kind-warmwasser {background:#f9e6ee;color:#8f3459}
+.pill.kind-muell {background:#ecf3e0;color:#4c6626}
+.pill.kind-versicherung {background:#eee9f8;color:#553d90}
+.pill.kind-grundsteuer {background:#f3ece3;color:#634c31}
+.pill.kind-internet {background:#def3f3;color:#0f6c71}
+.pill.kind-lebensmittel {background:#e3f4e8;color:#276b3d}
+.pill.kind-sonstiges {background:#eef2f3;color:#55646a}
+.kind-dot {display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:9px;vertical-align:1px}
+
+/* ---- Overview: status strip, main figure, month line ---- */
+.status-strip {display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin:0 0 16px;padding:10px 14px;background:var(--panel);border:1px solid var(--line);border-radius:12px}
+.status-strip [role=status] {flex:1;min-width:0;font-size:12px;color:var(--muted)}
+.status-items {list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:6px 22px}
+.status-items li {display:flex;align-items:center;gap:6px;min-width:0;overflow-wrap:anywhere}
+.status-items strong {color:var(--ink);font-weight:650}
+.status-dot {width:8px;height:8px;border-radius:50%;flex-shrink:0;background:#a9b7bb}
+.status-dot.ok {background:#2ba36b;box-shadow:0 0 0 3px #2ba36b22}
+.status-dot.warn {background:#d9902b;box-shadow:0 0 0 3px #d9902b26}
+.status-strip .notice {margin:8px 0 0}
+.stat-grid {grid-template-columns:2fr repeat(3,minmax(0,1fr))}
+.stat.stat-main .stat-value {font-size:clamp(28px,2.8vw,40px)}
+.stat.stat-main .stat-label {font-size:14px}
+.month-card .card-head {margin-bottom:10px}
+.month-card h2 {margin:0}
+.month-line {display:flex;flex-wrap:wrap;align-items:baseline;gap:8px 30px;margin:0}
+.month-line div {min-width:0}
+.month-line dt {font-size:12px;color:var(--muted)}
+.month-line dd {margin:2px 0 0;font-weight:700;font-variant-numeric:tabular-nums;font-size:16px}
+.month-line .lead dd {font-size:24px;color:var(--accent-dark);letter-spacing:-.02em}
+.month-line .up dd {color:var(--warn)}
+.month-line .down dd {color:#1d7a5a}
+.month-card p.tiny {margin:12px 0 0}
+.dashboard-grid {align-items:start}
+.dashboard-wide {margin-top:20px}
+[data-slot]:empty {display:none}
+[data-slot="activity"] > * {margin-top:20px}
+@media (max-width:1100px) {.stat-grid {grid-template-columns:repeat(3,minmax(0,1fr))} .stat.stat-main {grid-column:1/-1}}
+@media (max-width:740px) {
+  .stat-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .stat.stat-main .stat-value {font-size:28px}
+  .status-strip {padding:10px 12px;gap:8px}
+  .status-items {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 12px}
+  .status-items li {flex-wrap:wrap;column-gap:4px;row-gap:0}
+  .stat-grid > .stat:not(.stat-main):last-child:nth-child(even) {grid-column:1/-1}
+  .month-line {gap:10px 22px}
+  .month-line .lead {flex-basis:100%}
+}
+/* ---- Forecast: labelled bars, actual year in grey ---- */
+.forecast-bars {height:250px;align-items:end}
+.forecast-bars .bar-column {justify-content:flex-end}
+.forecast-bars .bar-value {font-size:12px;font-weight:700;color:var(--ink);margin-bottom:6px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.forecast-bars .bar-column.actual .bar {background:#b5c3c7}
+.forecast-subhead {font-size:13px;margin:22px 0 10px;color:var(--muted);font-weight:650}
+@media (max-width:740px) {.forecast-bars {gap:4px;padding:0}.forecast-bars .bar-value {font-size:10px}}
+/* ---- Settings: tabs as an underlined tab bar, buttons in natural width ---- */
+.settings-menu {gap:2px;border-bottom:1px solid var(--line);margin-bottom:20px;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;scrollbar-width:none}
+.settings-menu button {background:none;border:0;border-bottom:3px solid transparent;border-radius:0;padding:10px 14px 9px;color:var(--muted);white-space:nowrap;margin-bottom:-1px}
+.settings-menu button:hover {color:var(--ink);border-bottom-color:#c9d8da}
+.settings-menu button[aria-pressed=true] {color:var(--accent-dark);border-bottom-color:var(--accent);background:none}
+.admin-form > .btn {align-self:flex-start}
+.setting-card h3.subhead {font-size:13px;font-weight:650;color:var(--muted);margin:14px 0 6px}
+@media (max-width:740px) {
+  .settings-menu {display:flex;grid-template-columns:none}
+  .settings-menu button {padding:10px 12px 9px;min-height:44px}
+  .settings-menu button:last-child:nth-child(odd) {grid-column:auto}
+  .admin-form > .btn {align-self:stretch}
+}
+/* ---- Entry dialog: folded optional fields and a PDF drop zone ---- */
+.more-fields {border:1px solid var(--line);border-radius:12px;padding:0 14px;background:#fafcfc}
+.more-fields > summary {cursor:pointer;padding:13px 0;font-size:13px;font-weight:650;color:var(--ink)}
+.more-fields > summary .muted {font-weight:400}
+.more-fields[open] > summary {border-bottom:1px solid var(--line);margin-bottom:14px}
+.more-fields > .form-grid {padding-bottom:14px}
+.drop-zone {position:relative;border:1.5px dashed #b9cdd0;border-radius:12px;background:#fff;padding:18px 14px;text-align:center;color:var(--muted);transition:border-color .12s,background .12s}
+.drop-zone:hover,.drop-zone:focus-within {border-color:var(--accent);background:var(--soft)}
+.drop-zone .drop-input {position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+.drop-zone .drop-text b {color:var(--ink)}
+.drop-zone .drop-text u {color:var(--accent-dark)}
+.drop-zone .drop-name {display:block;margin-top:6px;font-weight:650;color:var(--accent-dark);overflow-wrap:anywhere}
+.drop-zone .drop-name:empty {display:none}
+.drop-zone:focus-within {outline:3px solid #5cb6b84d;outline-offset:2px}
+.dialog-header small {text-transform:uppercase}

@@ -27,7 +27,8 @@ test('Übersicht zeigt alle Kategorien, verlinkt Kennzahlen und nennt einen ausg
  assert.match(html,/Versicherung/);
  assert.match(html,/Ausgeglichen/);
  for(const name of ['invoices','payments','report','households'])
-   assert.ok(html.includes('class="card stat" data-nav="'+name+'"'));
+   assert.match(html,new RegExp('class="card stat( stat-main)?" data-nav="'+name+'"'));
+ assert.match(html,/class="card stat stat-main" data-nav="report"/,'Saldo ist die hervorgehobene Hauptzahl');
 });
 
 test('Einstellungsbereiche haben eindeutige Ziele und laden den Updatebereich zuerst',()=>{
@@ -273,4 +274,26 @@ test('Saldo erscheint ohne Vorzeichen als Guthaben oder Nachzahlung und Tabellen
  const html=vm.runInContext("table(['Name','Betrag',''],[tr(['A','1 €','<button class=\"btn\">x</button>'])])",ctx);
  assert.match(html,/class="data-table stacked"/);
  assert.match(html,/<td data-title="Name">A<\/td><td data-title="Betrag">1 €<\/td><td>/);
+});
+test('Übersicht ordnet Status, Hauptzahl, Diagramme und Rechnungen und färbt Kostenarten einheitlich',()=>{
+ const ctx=pageRender();
+ const html=vm.runInContext(`account={role:'admin'};report.kinds={gas:8000,strom:7000};
+   db.invoices=[{id:1,provider:'Gaswerk',kind:'gas',period_start:'2026-01-01',period_end:'2026-12-31',amount_cents:8000}];dashboard()`,ctx);
+ const order=['id="homSystem"','stat-main','data-slot="month"','Kosten nach Kategorie','Kosten je Haushalt','Aktuelle Rechnungen','data-slot="activity"'].map(x=>html.indexOf(x));
+ assert.ok(order.every(i=>i>=0),'alle Bereiche vorhanden');
+ assert.deepEqual([...order].sort((a,b)=>a-b),order,'Reihenfolge');
+ assert.match(html,/background:var\(--kind-gas\)/);
+ assert.match(html,/<span class="pill kind-gas">Gas<\/span>/);
+ assert.equal(vm.runInContext("kindBadge('<x>')",ctx),'<span class="pill kind-sonstiges">&lt;x&gt;</span>');
+});
+test('Rechnungsdialog zeigt Pflichtangaben zuerst und klappt optionale Angaben ein',()=>{
+ const ctx=pageRender();
+ const html=vm.runInContext("modalFields('invoice',{})",ctx);
+ const more=html.indexOf('id="invoiceMore"');
+ for(const name of ['provider','kind','amount_eur','period_start','period_end','distribution'])
+   assert.ok(html.indexOf('data-field="'+name+'"')<more,name+' steht vor den weiteren Angaben');
+ for(const name of ['invoice_number','attachment','note'])
+   assert.ok(html.indexOf('data-field="'+name+'"')>more,name+' ist eingeklappt');
+ assert.match(html,/class="drop-zone"/);
+ assert.match(html,/data-paperless-clear hidden>/,'ohne Verknüpfung kein Entfernen-Knopf');
 });

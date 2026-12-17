@@ -250,8 +250,8 @@ function demo(){
    insert('tariffs',{kind:'strom',provider:'Muster-Energie AG',valid_from:'2026-01-01',unit_price_eur:0.32,base_month_eur:15,note:'Demotarif, nur zur Veranschaulichung'});
  });
 }
-const ct={'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.svg':'image/svg+xml','.png':'image/png','.ico':'image/x-icon','.webmanifest':'application/manifest+json; charset=utf-8'};
-const loginAssets=new Set(['/login.css','/login.js','/manifest.webmanifest','/hom-icon-192.png','/hom-icon-512.png']);
+const ct={'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.svg':'image/svg+xml','.png':'image/png','.ico':'image/x-icon','.webmanifest':'application/manifest+json; charset=utf-8','.woff2':'font/woff2'};
+const loginAssets=new Set(['/fonts/inter-latin-wght.woff2','/login.css','/login.js','/manifest.webmanifest','/hom-icon-192.png','/hom-icon-512.png']);
 function serveStatic(url,res){
   const requested=url==='/'?'/index.html':url;
   const p=path.resolve(ROOT,'.'+decodeURIComponent(requested));

@@ -104,7 +104,7 @@ function monthlyCosts(rows,source,month,id){
 }
 async function renderMonthly(anchor){
   const box=document.createElement('section');
-  box.className='card smart-box';
+  box.className='card smart-box month-card';
   anchor.after(box);
   const now=new Date(),m=now.getMonth(),month=year+'-'+String(m+1).padStart(2,'0');
   const previous=(m?year:year-1)+'-'+String(m||12).padStart(2,'0');
@@ -118,10 +118,12 @@ async function renderMonthly(anchor){
     const sum=monthlyCosts(report.invoices,db.invoices,month,select.value);
     const before=prior&&monthlyCosts(prior.invoices,db.invoices,previous,select.value);
     const total=sum.shared+sum.direct,diff=before?total-before.shared-before.direct:null;
-    box.querySelector('[data-costs]').innerHTML='<div class="smart-grid">'+
-      [['Gemeinschaftskosten',currency(sum.shared)],['Direktkosten',currency(sum.direct)],['Zusammen',currency(total)],['Zum Vormonat',diff===null?'–':(diff>0?'+':'')+currency(diff)]]
-      .map(([k,v])=>'<div><span class="muted">'+k+'</span><strong>'+v+'</strong></div>').join('')+'</div>'+
-      '<p class="muted">Rechnungen anteilig nach Leistungszeitraum, einschließlich Monatspauschalen. Rechnungen, deren Zeitraum erst im Folgejahr endet, und noch nicht erfasste Rechnungen fehlen.</p>'+
+    // One compact line: the month total leads, the split and the change follow as smaller figures.
+    box.querySelector('[data-costs]').innerHTML='<dl class="month-line">'+
+      [['Zusammen',currency(total),'lead'],['Gemeinschaftskosten',currency(sum.shared)],['Direktkosten',currency(sum.direct)],
+        ['Zum Vormonat',diff===null?'–':(diff>0?'+':'')+currency(diff),diff>0?'up':diff<0?'down':'']]
+      .map(([k,v,tone])=>'<div'+(tone?' class="'+tone+'"':'')+'><dt>'+k+'</dt><dd>'+v+'</dd></div>').join('')+'</dl>'+
+      '<p class="muted tiny">Rechnungen anteilig nach Leistungszeitraum, einschließlich Monatspauschalen. Rechnungen, deren Zeitraum erst im Folgejahr endet, und noch nicht erfasste Rechnungen fehlen.</p>'+
       sum.alerts.map(x=>'<p class="notice info">'+E(x)+'</p>').join('');
   };
   select.onchange=draw;draw();
