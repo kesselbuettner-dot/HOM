@@ -4,6 +4,7 @@ const {types,kinds}=require('./garlic');
 const {profile}=require('./receipt');
 
 const threshold=3;
+const reasons={foreign:'Nicht für dieses Haus',info:'Nur Information oder AGB'};
 const normalize=s=>String(s??'').normalize('NFKC').toLowerCase().replace(/\s+/g,' ').trim();
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const fields={due:'Zahlungsziel',invoice_date:'Rechnungsdatum',amount_cents:'Betrag',recipient:'Zahlungsempfänger',invoice_number:'Rechnungsnummer',currency:'Währung'};
@@ -79,6 +80,17 @@ function createLearning(db){
   function task(row,raw,analysis,kind,accepted){
     if(kind!=='pay'&&Object.hasOwn(kinds,kind))record(row,raw,analysis,'task:'+kind,accepted);
   }
+  // A person marked the document as not relevant (reason) or undid that (null).
+  function dismiss(row,raw,analysis,reason){
+    return record(row,raw,analysis,'irrelevant',reason??null);
+  }
+  // Same sender and document type marked not relevant at least `threshold` times, never contradicted.
+  function irrelevant(scope,raw,analysis){
+    const stats=history(scope,raw,analysis).find(x=>x.topic==='irrelevant');
+    if(!stats||stats.options!==1||stats.n<threshold)return null;
+    const reason=JSON.parse(stats.choice);
+    return Object.hasOwn(reasons,reason)?reason:null;
+  }
   function corrections(row,raw,analysis,previous,payment){
     for(const field of Object.keys(fields)){
       if((previous[field]??null)!==(payment[field]??null))record(row,raw,analysis,'field:'+field,true);
@@ -90,9 +102,9 @@ function createLearning(db){
     const choice=JSON.parse(stats.choice);
     const target=category==='assignment'?targets.find(t=>t.kind===choice.kind&&t.id===choice.id):null;
     const label=kind==='profile'?'Ähnlichkeit · '+basis:category==='assignment'?(kind==='contract'?'Vertrag':'Kunde')+' …'+reference.slice(-4):
-      category==='field'?fields[key]:kinds[key];
+      category==='field'?fields[key]:category==='irrelevant'?'Nicht relevant':kinds[key];
     const result=stats.options>1?'Bitte prüfen':category==='assignment'?target?.name||'Ziel inaktiv':
-      category==='field'?'Korrigiert':choice?'Übernommen':'Verworfen';
+      category==='field'?'Korrigiert':category==='irrelevant'?reasons[choice]||'Nicht relevant':choice?'Übernommen':'Verworfen';
     return {id:hash([stats.pattern,stats.topic]),sender,type,category,key,label,result,count:stats.n,
       accepted:category==='task'&&choice===true&&stats.options===1,
       advisory:kind==='profile',conflict:stats.options>1,ready:stats.options===1&&stats.n>=threshold&&(category!=='assignment'||!!target)};
@@ -114,6 +126,6 @@ function createLearning(db){
     db.prepare('DELETE FROM post_learning WHERE scope=? AND pattern=? AND topic=?').run(scope,match.pattern,match.topic);
     return true;
   }
-  return {assign,route,task,corrections,hints,overview,change,threshold,enabled};
+  return {assign,route,task,dismiss,irrelevant,corrections,hints,overview,change,threshold,enabled};
 }
-module.exports={createLearning};
+module.exports={createLearning,reasons};

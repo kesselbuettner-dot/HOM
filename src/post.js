@@ -29,12 +29,19 @@ filters.actionable='('+filters.open+' OR '+filters.payments+" OR json_array_leng
   " OR (review='passed' AND "+cancellationEligible+" AND (json_extract(analysis,'$.cancellation.due') IS NOT NULL OR "+
   "json_extract(analysis,'$.cancellation.draft_recommended')=1) AND NOT EXISTS "+
   "(SELECT 1 FROM post_tasks t WHERE t.scope=d.scope AND t.document_id=d.id AND t.kind='cancel' AND t.status='done')))";
+// Documents marked "nicht relevant" (not for this house, or information/terms only) leave every
+// work list, the AI queue and automatic tasks. They stay findable under "Alle" and "Nicht relevant".
+const {reasons:irrelevantReasons}=require('./post-learning');
+const isIrrelevant=alias=>`EXISTS (SELECT 1 FROM post_irrelevant i WHERE i.scope=${alias}.scope AND i.document_id=${alias}.id)`;
+const notIrrelevant=alias=>'NOT '+isIrrelevant(alias);
+for (const key of Object.keys(filters)) if (key!=='all') filters[key]='('+filters[key]+') AND '+notIrrelevant('d');
+filters.irrelevant=isIrrelevant('d');
 const decisionChoices=['archive','none','tasks'];
 const draftKinds=new Set(['repair','cancel','reply']);
 const humanPending="d.review_pending=1 AND d.review NOT IN ('running','queued')";
 const decisionComplete=`EXISTS (SELECT 1 FROM post_decisions h WHERE h.scope=d.scope AND h.document_id=d.id)`;
 const humanActionable='('+filters.open+' OR ('+filters.actionable+' AND (d.review_pending=1 OR NOT '+
-  decisionComplete+')) OR ('+humanPending+'))';
+  decisionComplete+')) OR ('+humanPending+')) AND '+notIrrelevant('d');
 const humanPayments="("+filters.payments+") AND (d.review_pending=1 OR NOT "+decisionComplete+
   " OR EXISTS (SELECT 1 FROM post_tasks t WHERE t.scope=d.scope AND t.document_id=d.id AND t.kind='pay'))";
 const today=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Berlin',year:'numeric',month:'2-digit',day:'2-digit'}).format();
@@ -112,7 +119,27 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
       error TEXT, gmail TEXT NOT NULL DEFAULT 'pending', updated TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS post_ai_task_queue ON post_ai_tasks(state,next_at,lease_until);
+    CREATE TABLE IF NOT EXISTS post_irrelevant (
+      scope TEXT NOT NULL, document_id INTEGER NOT NULL, reason TEXT NOT NULL, actor TEXT NOT NULL, at TEXT NOT NULL,
+      learned INTEGER NOT NULL DEFAULT 0, closed_tasks TEXT NOT NULL DEFAULT '[]',
+      PRIMARY KEY(scope,document_id), FOREIGN KEY(scope,document_id) REFERENCES post_documents(scope,id)
+    );
   `);
+  const irrelevantRow=db.prepare('SELECT reason,actor,at,learned,closed_tasks FROM post_irrelevant WHERE scope=? AND document_id=?');
+  // Marks a document as not relevant: open tasks are closed (and remembered for an undo),
+  // pending proposals dropped and the review decision no longer requested.
+  function markIrrelevant(row,reason,actor,learned=false){
+    const open=db.prepare("SELECT id FROM post_tasks WHERE scope=? AND document_id=? AND status<>'done'").all(row.scope,row.id).map(task=>task.id);
+    db.prepare("UPDATE post_tasks SET status='done' WHERE scope=? AND document_id=? AND status<>'done'").run(row.scope,row.id);
+    db.prepare('INSERT INTO post_irrelevant(scope,document_id,reason,actor,at,learned,closed_tasks) VALUES(?,?,?,?,?,?,?) '+
+      'ON CONFLICT(scope,document_id) DO UPDATE SET reason=excluded.reason,actor=excluded.actor,at=excluded.at,learned=excluded.learned')
+      .run(row.scope,row.id,reason,actor,isoNow(),Number(learned),JSON.stringify(open));
+    const analysis=JSON.parse(db.prepare('SELECT analysis FROM post_documents WHERE scope=? AND id=?').get(row.scope,row.id)?.analysis||'null');
+    if (analysis?.proposals?.length) analysis.proposals=[];
+    db.prepare('UPDATE post_documents SET review_pending=0,analysis=?,updated=? WHERE scope=? AND id=?')
+      .run(analysis?JSON.stringify(analysis):null,isoNow(),row.scope,row.id);
+    event(row.scope,row.id,actor,learned?'learned_irrelevant':'marked_irrelevant',reason);
+  }
   const rules=createRules(db,atomic);
   const learning=require('./post-learning').createLearning(db);
   const learningOverview=()=>learning.overview(requireAccess(),documentRouting?.targets()||[]);
@@ -137,7 +164,8 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
   const pilot=String(config.HOM_POST_REVIEW_IDS||'').trim();
   const pilotIds=new Set(pilot.split(',').map(Number).filter(id=>Number.isSafeInteger(id)&&id>0));
   const managed=id=>reviewMode&&(!pilot||pilotIds.has(id));
-  const pendingReview=pilot?humanPending+' AND d.id IN (SELECT value FROM json_each(\''+JSON.stringify([...pilotIds])+'\'))':humanPending;
+  const pendingReview=(pilot?humanPending+' AND d.id IN (SELECT value FROM json_each(\''+JSON.stringify([...pilotIds])+'\'))':humanPending)+
+    ' AND '+notIrrelevant('d');
   const automaticPayment=id=>!managed(id)||config.HOM_POST_REVIEW_AUTO_PAY==='1';
   const currentDecision=db.prepare('SELECT * FROM post_decisions WHERE scope=? AND document_id=? ORDER BY rowid DESC LIMIT 1');
   const getJob=db.prepare('SELECT * FROM post_ai_tasks WHERE task_id=?');
@@ -248,7 +276,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
     return atomic(()=>{
       const now=Date.now();
       const row=db.prepare(
-        "SELECT * FROM post_documents WHERE scope=? AND visible=1 AND "+
+        "SELECT * FROM post_documents WHERE scope=? AND visible=1 AND "+notIrrelevant('post_documents')+" AND "+
         "((review='queued' AND retry_at<=?) OR (review='running' AND lease_until<=?) OR "+
         "(review='failed' AND retry_at<=? AND issue IN ('Garlic ist zurzeit nicht erreichbar.','Garlic hat das Zeitlimit überschritten.'))) "+
         "ORDER BY (review_priority=2) DESC,CASE WHEN ? THEN (review<>'failed') ELSE (review='failed') END,review_priority DESC,CASE WHEN review='failed' THEN retry_at END,id DESC LIMIT 1"
@@ -288,7 +316,11 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
     const newPayment=result.payment?JSON.stringify({...result.payment,invoice_number:result.data.invoice_number,recipient:result.data.payment_recipient}):null;
     if (row.paid_at&&row.payment!==newPayment) issues.push('Die Angaben zu einer bereits erfassten Zahlung haben sich geändert.');
 
-    if (!issues.length) {
+    // Already marked by a person, or matching a pattern learned from three such decisions: no tasks.
+    let irrelevant=irrelevantRow.get(s,row.id);
+    const learnedReason=!irrelevant&&!issues.length&&learning.irrelevant(s,doc,result.data);
+    if (learnedReason) {markIrrelevant(row,learnedReason,'HOM-Lernmuster',true);irrelevant=irrelevantRow.get(s,row.id);}
+    if (!issues.length&&!irrelevant) {
       const insert=db.prepare(
         'INSERT INTO post_tasks(scope,document_id,kind,title,description,priority,due) VALUES(?,?,?,?,?,?,?) '+
         "ON CONFLICT(scope,document_id,kind) DO UPDATE SET description=excluded.description,priority=excluded.priority,due=excluded.due "+
@@ -308,7 +340,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
       const {assessment,priority,due}=result.data.cancellation;
       candidates.push({kind:'cancel',description:assessment,priority,due});
     }
-    const proposals=candidates.filter(task=>(task.kind!=='pay'||!automaticPayment(row.id)&&!row.paid_at&&!issues.length)&&
+    const proposals=irrelevant?[]:candidates.filter(task=>(task.kind!=='pay'||!automaticPayment(row.id)&&!row.paid_at&&!issues.length)&&
       !dismissed_proposals.includes(task.kind)&&
       !tasks.some(existing=>existing.kind===task.kind||JSON.parse(existing.details||'{}').task_type===task.kind));
     const analysis={...result.data,proposals,dismissed_proposals};
@@ -394,7 +426,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
             lastDiscoveryAt=Date.now();
           }
           if (!db.prepare(`SELECT 1 FROM post_documents WHERE scope=? AND visible=1 AND review='queued'
-            AND retry_at<=? AND review_priority>? LIMIT 1`).get(row.scope,Date.now(),row.review_priority)) return true;
+            AND ${notIrrelevant('post_documents')} AND retry_at<=? AND review_priority>? LIMIT 1`).get(row.scope,Date.now(),row.review_priority)) return true;
           finish(row,()=>db.prepare("UPDATE post_documents SET review='queued',lease=NULL,lease_until=NULL WHERE scope=? AND id=?")
             .run(row.scope,row.id));
           return false;
@@ -449,13 +481,14 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
         db.prepare('UPDATE post_documents SET modified=?,title=?,rule_key=? WHERE scope=? AND id=?')
           .run(archived.modified,archived.title,ruleKey,row.scope,row.id);
         const review=saveResult(row,archived,savedDigest,result);
-        if(documentRouting&&!documentRouting.assigned(row.scope,row.id)){
+        const irrelevant=Boolean(irrelevantRow.get(row.scope,row.id));
+        if(documentRouting&&!irrelevant&&!documentRouting.assigned(row.scope,row.id)){
           const route=routeFor(row.scope,archived,result.data);
           if(route?.target&&(route.origin==='mail'||review==='passed'))
             documentRouting.assign(row.scope,row.id,route.target,route.learned?'HOM-Lernmuster':'HOM-Regel');
         }
         if(local)event(row.scope,row.id,'HOME','local_review');
-        if(review==='passed'&&!managed(row.id))bookIfEligible(row,archived,result.data);
+        if(review==='passed'&&!irrelevant&&!managed(row.id))bookIfEligible(row,archived,result.data);
         track('analyzed',row.id,'Neue Dokumentenprüfung abgeschlossen');
         db.prepare('DELETE FROM post_analysis_parts WHERE scope=? AND document_id=?').run(row.scope,row.id);
         if (!managed(row.id)) event(row.scope,row.id,'HOME',archived.title!==confirmed.title?'title_updated':'title_skipped',
@@ -519,7 +552,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
     })().finally(()=>{
       current=null;
       if(timer&&automatic&&ready()&&scope()===s&&!lastError&&!batchFailed){
-        const next=db.prepare("SELECT 1 FROM post_documents WHERE scope=? AND visible=1 AND retry_at<=? AND ((review='queued' AND attempts=0) OR (review='failed' AND issue IN ('Garlic ist zurzeit nicht erreichbar.','Garlic hat das Zeitlimit überschritten.'))) LIMIT 1").get(s,Date.now());
+        const next=db.prepare("SELECT 1 FROM post_documents WHERE scope=? AND visible=1 AND "+notIrrelevant('post_documents')+" AND retry_at<=? AND ((review='queued' AND attempts=0) OR (review='failed' AND issue IN ('Garlic ist zurzeit nicht erreichbar.','Garlic hat das Zeitlimit überschritten.'))) LIMIT 1").get(s,Date.now());
         if(next){
           clearTimeout(backlogTimer);
           backlogTimer=setTimeout(()=>{backlogTimer=null;if(automatic)sync(false,false);},5000);
@@ -566,7 +599,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
       const type=Number.isSafeInteger(invoiceType)&&invoiceType>0
         ?"COALESCE(json_extract(analysis,'$.type'),CASE WHEN paperless_type="+invoiceType+" THEN 'invoice' END)"
         :"json_extract(analysis,'$.type')";
-      const where=" FROM post_documents WHERE scope=? AND visible=1 AND review IN ('queued','running')"+
+      const where=" FROM post_documents WHERE scope=? AND visible=1 AND review IN ('queued','running') AND "+notIrrelevant('post_documents')+
         (excluded.length?' AND id NOT IN ('+excluded.map(()=>'?').join(',')+')':'')+
         (filter==='unknown'?' AND '+type+' IS NULL':Object.hasOwn(types,filter)?' AND '+type+'=?':'');
       const args=[scope(),...excluded,...(Object.hasOwn(types,filter)?[filter]:[])];
@@ -587,7 +620,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
     const rows=atomic(()=>{
       const queued=db.prepare(
         "UPDATE post_documents SET review='queued',digest=NULL,retry_at=0,attempts=0,issue=NULL,updated=? "+
-        "WHERE scope=? AND visible=1 AND review NOT IN ('running','queued') RETURNING id"
+        "WHERE scope=? AND visible=1 AND review NOT IN ('running','queued') AND "+notIrrelevant('post_documents')+" RETURNING id"
       ).all(isoNow(),s);
       for (const row of queued) {
         if (managed(row.id)&&currentDecision.get(s,row.id))
@@ -603,7 +636,8 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
 
   function viewDocument(row) {
     return {id:row.id,title:row.title,review:row.review,archive:row.archive,issue:row.issue,
-      analysis:row.analysis?JSON.parse(row.analysis):null,payment:row.payment?JSON.parse(row.payment):null,paid_at:row.paid_at,updated:row.updated};
+      analysis:row.analysis?JSON.parse(row.analysis):null,payment:row.payment?JSON.parse(row.payment):null,paid_at:row.paid_at,updated:row.updated,
+      irrelevant:irrelevantRow.get(row.scope,row.id)?.reason??null};
   }
 
   function tasksFor(s,id) {
@@ -696,7 +730,9 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
         if(!routing.booking)routing.bookingNote='Für eine neue Ausgabe fehlen die Paperless-Freigabe oder eindeutige Rechnungsdaten, oder die Rechnung ist bereits erfasst.';
       }
     }
-    return {...doc,url:raw.url,tasks,routing,hints,payment_revision:current?version:null,payment_qr:paymentQr,review_control:managed(row.id)?{
+    const marked=irrelevantRow.get(row.scope,row.id);
+    const irrelevant=marked?{reason:marked.reason,label:irrelevantReasons[marked.reason],actor:marked.actor,at:marked.at,learned:Boolean(marked.learned)}:null;
+    return {...doc,irrelevant,url:raw.url,tasks,routing,hints,payment_revision:current?version:null,payment_qr:paymentQr,review_control:managed(row.id)?{
       pending:Boolean(row.review_pending)||!decision, stale:!fresh,
       decision:decision?{choice:decision.choice,actor:decision.actor,at:decision.at,stale:!fresh||decision.modified!==raw.modified||Boolean(row.review_pending),
         metadata:decision.metadata,metadata_note:decision.metadata_note}:null,
@@ -748,7 +784,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
     if(!garlic.ready)throw error('Garlic ist nicht eingerichtet.',503);
     const queued=atomic(()=>{
       const rows=db.prepare("UPDATE post_documents SET review='queued',retry_at=0,attempts=0,issue=NULL,updated=?,review_priority=1 "+
-        "WHERE scope=? AND id IN (SELECT id FROM post_documents WHERE scope=? AND visible=1 AND review='failed' AND retry_at<=? "+
+        "WHERE scope=? AND id IN (SELECT id FROM post_documents WHERE scope=? AND visible=1 AND review='failed' AND "+notIrrelevant('post_documents')+" AND retry_at<=? "+
         "AND issue IN ('Garlic ist zurzeit nicht erreichbar.','Garlic hat das Zeitlimit überschritten.') ORDER BY retry_at,id LIMIT 20) RETURNING id").all(isoNow(),s,s,Date.now());
       for(const row of rows)event(s,row.id,actor,'manual_retry');
       return rows.length;
@@ -1130,6 +1166,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
       });
       return {ok:true,notice:renamed.title!==raw.title?'Paperless-Titel aktualisiert.':renamed.naming_note};
     }
+    let notice=null;
     atomic(()=>{
       const latest=db.prepare('SELECT * FROM post_documents WHERE scope=? AND id=? AND visible=1').get(s,id);
       if (!latest) throw error('Dokument im Posteingang nicht verfügbar.',409);
@@ -1196,6 +1233,26 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
           for(const task of completedPayments) correspondence?.queueCompletion?.(task.id);
           event(s,id,actor,'payment_confirmed','Zahlungsaufgabe abgeschlossen. Weitere Aufgaben bleiben ihrem jeweiligen Status zugeordnet.');
           break;
+        case 'irrelevant': {
+          if (!Object.hasOwn(irrelevantReasons,body.reason)) throw error('Wählt einen Grund: nicht für dieses Haus oder nur Information/AGB.');
+          markIrrelevant(latest,body.reason,actor);
+          const learned=currentAnalysis(latest,raw)&&learning.dismiss(latest,raw,JSON.parse(latest.analysis||'{}'),body.reason);
+          notice=learned?'Als nicht relevant markiert. HOM merkt sich Absender und Dokumentart.':
+            'Als nicht relevant markiert. Zum Mitlernen braucht HOM eine abgeschlossene KI-Prüfung mit erkanntem Absender.';
+          break;
+        }
+        case 'relevant': {
+          const marked=irrelevantRow.get(s,id);
+          if (!marked) return;
+          const closed=JSON.parse(marked.closed_tasks||'[]');
+          if (closed.length) db.prepare("UPDATE post_tasks SET status='open' WHERE scope=? AND document_id=? AND status='done' AND id IN (SELECT value FROM json_each(?))")
+            .run(s,id,JSON.stringify(closed));
+          db.prepare('DELETE FROM post_irrelevant WHERE scope=? AND document_id=?').run(s,id);
+          if (currentAnalysis(latest,raw)) learning.dismiss(latest,raw,JSON.parse(latest.analysis||'{}'),null);
+          event(s,id,actor,'marked_relevant',marked.reason);
+          notice='Wieder als relevant markiert.'+(closed.length?' Geschlossene Aufgaben sind wieder offen.':'');
+          break;
+        }
         case 'discard_proposal': {
           if (latest.review==='queued'||latest.review==='running'||raw.modified!==latest.modified)
             throw error('Die aktuelle Dokumentfassung muss zuerst geprüft werden.',409);
@@ -1271,7 +1328,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
       if (current) current.finally(()=>sync());
       else sync();
     }
-    return {ok:true};
+    return notice?{ok:true,notice}:{ok:true};
   }
 
   function start() {
