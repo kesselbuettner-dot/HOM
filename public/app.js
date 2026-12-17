@@ -56,19 +56,35 @@ function go(name){
 function page(title,subtitle,actions=''){return `<div class="page-head"><div><div class="eyebrow">${E(houseTitle)} · ${year}</div><h1>${title}</h1><p>${subtitle}</p></div><div class="head-actions">${actions}</div></div>`;}
 function addButton(type,label='Neuer Eintrag'){return `<button class="btn primary" data-add="${type}">＋ ${E(label)}</button>`;}
 function empty(icon,title,detail,button=''){return `<div class="empty"><div class="empty-icon">${icon}</div><h3>${title}</h3><p>${detail}</p>${button}</div>`;}
-function table(head,rows,none){return rows.length?`<div class="table-wrap"><table class="data-table"><thead><tr>${head.map(h=>`<th>${E(h)}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`:(none||empty('◇','Noch keine Einträge','Mit „Neuer Eintrag“ beginnen.'));}
+// Every cell carries its column title, so narrow screens can show each row as a card
+// with labelled values instead of a table that hides amounts and actions off screen.
+function labelCells(row,head){
+  let index=0;
+  return row.replace(/<td\b([^>]*)>/g,(cell,attributes)=>{
+    const title=head[index++];
+    return title&&!/data-title=/.test(attributes)?'<td'+attributes+' data-title="'+E(title)+'">':cell;
+  });
+}
+function table(head,rows,none){return rows.length?`<div class="table-wrap"><table class="data-table stacked"><thead><tr>${head.map(h=>`<th>${E(h)}</th>`).join('')}</tr></thead><tbody>${rows.map(row=>labelCells(row,head)).join('')}</tbody></table></div>`:(none||empty('◇','Noch keine Einträge','Mit „Neuer Eintrag“ beginnen.'));}
 function tr(cells,headers){
   return '<tr>'+cells.map((c,i)=>'<td'+(headers?.[i]?' data-title="'+E(headers[i])+'"':'')+'>'+c+'</td>').join('')+'</tr>';
 }
 function badge(label,kind=''){return `<span class="pill ${kind}">${E(label)}</span>`;}
 function editBtn(type,id){return `<button class="btn secondary small" data-edit="${type}" data-id="${id}">Bearbeiten</button>`;}
 function delBtn(type,id){return `<button class="btn danger small" data-del="${type}" data-id="${id}" title="Diesen Eintrag löschen">Löschen</button>`;}
+// Cost minus advance payments: positive means the house still owes, negative is a credit.
+// Shown without a sign and with a matching title, because "-2.560 €" reads like debt.
+function balanceView(cents){
+  return cents===0?{label:'Saldo',value:currency(0),detail:'Ausgeglichen',tone:''}:
+    cents>0?{label:'Nachzahlung',value:currency(cents),detail:'Noch auszugleichen',tone:'due'}:
+    {label:'Guthaben',value:currency(-cents),detail:'Mehr gezahlt als verbraucht',tone:'credit'};
+}
 function topStats(){
   const m=report.totals;
   const stats=[
     ['Abgerechnete Kosten',currency(m.cost_cents),'invoices','Rechnungen im Jahr '+year],
     ['Erhaltene Abschläge',currency(m.paid_cents),'payments','Gebuchte Zahlungen'],
-    ['Offener Saldo',currency(m.balance_cents),'report',m.balance_cents===0?'Ausgeglichen':m.balance_cents>0?'Noch auszugleichen':'Guthaben'],
+    [balanceView(m.balance_cents).label,balanceView(m.balance_cents).value,'report',balanceView(m.balance_cents).detail],
     ['Haushalte',String(db.households.filter(h=>h.active).length),'households','Aktive Wohneinheiten']
   ];
   return '<div class="stat-grid">'+stats.map(([label,value,dest,detail])=>
@@ -222,13 +238,13 @@ function payments(){
  '<div class="table-actions">'+editBtn('payment',p.id)+delBtn('payments',p.id)+'</div>']);}))+'</section></div>';
 }
 function reportPage(){
- const hRows=report.households.map(h=>tr([`<strong>${E(h.name)}</strong>`,`${number(h.area_m2)} m²`,number(h.occupants),currency(h.cost_cents),currency(h.paid_cents),badge((h.balance_cents>=0?'Nachzahlung ':'Guthaben ')+currency(Math.abs(h.balance_cents)),h.balance_cents>0?'warn':'') ,`<a class="inline-link" href="/api/report.pdf?year=${year}&household=${h.id}">PDF ↧</a>` ]));
+ const hRows=report.households.map(h=>tr([`<strong>${E(h.name)}</strong>`,`${number(h.area_m2)} m²`,number(h.occupants),currency(h.cost_cents),currency(h.paid_cents),badge(h.balance_cents?balanceView(h.balance_cents).label+' '+balanceView(h.balance_cents).value:'Ausgeglichen',h.balance_cents>0?'warn':h.balance_cents?'':'neutral') ,`<a class="inline-link" href="/api/report.pdf?year=${year}&household=${h.id}">PDF ↧</a>` ]));
  return page('Jahresabrechnung','Automatische, nachvollziehbare Kostenaufteilung je Haushalt.',`<a href="/api/report.pdf?year=${year}" class="btn primary">↓ PDF exportieren</a><a href="/api/report.xlsx?year=${year}" class="btn secondary">↓ Excel</a><a href="/api/report.csv?year=${year}" class="btn secondary">↓ CSV</a><button class="btn secondary" data-print>⎙ Drucken</button>`)+
   (report.warnings.length?`<div class="notice error"><b>Achtung – Abrechnung unvollständig.</b><ul>${report.warnings.map(w=>`<li>${E(w)}</li>`).join('')}</ul></div>`:'')+
   (report.assumptions?.length?`<div class="notice info">${report.assumptions.map(E).join(' ')}</div>`:'')+
   (report.provider_installment_entries?.length?`<div class="notice info">An Anbieter geplante Monatszahlungen ${year}: <b>${currency(report.provider_installment_totals?.planned_cents||0)}</b>. Diese sind nur eine Zahlungsplanung und nicht als zusätzliche Kosten oder Haushaltseingänge enthalten.</div>`:'')+
   `<section class="card report-print"><div class="report-header"><div class="eyebrow">${E(houseTitle)}</div><h2>Abrechnung ${year}</h2><span class="muted">Stand: ${new Date().toLocaleDateString('de-DE')}</span></div>
-   <div class="report-total"><div><small class="muted">Abzurechnende Gesamtkosten</small><br><b>${currency(report.totals.cost_cents)}</b></div><div><small class="muted">Geleistete Vorauszahlungen</small><br><b>${currency(report.totals.paid_cents)}</b></div><div><small class="muted">Offener Saldo</small><br><b>${currency(report.totals.balance_cents)}</b></div></div>
+   <div class="report-total"><div><small class="muted">Abzurechnende Gesamtkosten</small><br><b>${currency(report.totals.cost_cents)}</b></div><div><small class="muted">Geleistete Vorauszahlungen</small><br><b>${currency(report.totals.paid_cents)}</b></div><div><small class="muted">${balanceView(report.totals.balance_cents).label}</small><br><b class="balance-${balanceView(report.totals.balance_cents).tone}">${balanceView(report.totals.balance_cents).value}</b></div></div>
    <h2>Verteilung nach Haushalt</h2>${table(['Haushalt','Fläche','Personen','Kosten','Vorauszahlung','Ergebnis','PDF'],hRows,empty('◎','Noch keine Daten','Erfasst erst Haushalte und Rechnungen.'))}
    <h2 style="margin-top:32px">Kostenarten</h2>${table(['Kostenart','Gesamtkosten'],Object.entries(report.kinds).map(([k,v])=>tr([E(kinds[k]||k),`<b>${currency(v)}</b>`])))}
    <h2 style="margin-top:32px">Verteilte Rechnungen und Vertragspauschalen</h2>${table(['Lieferant','Zeitraum','Kostenart','Betrag'],report.invoices.map(i=>tr([E(i.provider)+(i.source==='monthly_contract'?'<div class="tiny muted">Automatische Monatspauschale</div>':''),`${dateDE(i.period_start)} – ${dateDE(i.period_end)}`,E(kinds[i.kind]||i.kind)+(i.gas?'<div class="tiny muted">'+number(i.gas.total_volume_m3)+' m³ → '+number(i.gas.total_energy_kwh)+' kWh</div>':''),currency(i.amount_cents)])))}

@@ -170,3 +170,21 @@ main {padding:28px clamp(20px,3vw,42px) 48px}
 .smart-box label,.smart-box select {max-width:100%;min-width:0}
 .smart-box select,.smart-box input[name=tags] {background:white;color:inherit;border:1px solid var(--line);border-radius:8px;font:inherit;padding:9px}
 .smart-box .card-head label {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+/* Narrow screens: table rows become cards. The first cell is the heading, values follow in two
+   labelled columns, the last cell (usually actions) spans the full width. Document inbox tables keep
+   their own layout above. */
+@media screen and (max-width:740px) {
+  .data-table.stacked:not(:is(.post-inbox *,.post-job-card *)) {display:block;white-space:normal}
+  .data-table.stacked:not(:is(.post-inbox *,.post-job-card *)) thead {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .data-table.stacked:not(:is(.post-inbox *,.post-job-card *)) tbody {display:block}
+  .data-table.stacked:not(:is(.post-inbox *,.post-job-card *)) tr {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 14px;padding:14px 0;border-top:1px solid var(--line)}
+  .data-table.stacked:not(:is(.post-inbox *,.post-job-card *)) tr:first-child {border-top:0}
+  .data-table.stacked:not(:is(.post-inbox *,.post-job-card *)) td {border:0;padding:0;min-width:0;text-align:left;white-space:normal;overflow-wrap:anywhere}
+  .data-table.stacked:not(:is(.post-inbox *,.post-job-card *)) td:first-child {grid-column:1/-1;font-size:15px}
+  .data-table.stacked:not(:is(.post-inbox *,.post-job-card *)) td:last-child:not(:first-child):has(.btn,.table-actions,a) {grid-column:1/-1}
+  .data-table.stacked:not(:is(.post-inbox *,.post-job-card *)) td[data-title]:not(:first-child)::before {content:attr(data-title);display:block;font-size:12px;color:var(--muted);margin-bottom:3px}
+  .data-table.stacked:not(:is(.post-inbox *,.post-job-card *)) td:has(> .table-actions)::before {display:none}
+  .data-table.stacked:not(:is(.post-inbox *,.post-job-card *)) .table-actions {justify-content:flex-start;flex-wrap:wrap}
+  .data-table.stacked:not(:is(.post-inbox *,.post-job-card *)) .table-actions .btn {min-height:40px;flex:1}
+  .table-wrap:has(> .data-table.stacked) {overflow-x:visible}
+}

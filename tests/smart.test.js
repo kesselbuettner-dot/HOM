@@ -125,3 +125,20 @@ test('Hausgemeinschaft mit freigegebenem Schlüssel, Ausgabensperre nach Deaktiv
   e.remove('a',plan.key);
   assert.equal(e.automatic('a',doc(3),quickReview(doc(3),day).data,target,day),undefined);
 });
+test('Monatsübersicht verteilt Jahresrechnungen anteilig statt alles im letzten Monat',()=>{
+  const vm=require('node:vm');
+  const scope=vm.createContext({document:{addEventListener(){}}});
+  vm.runInContext(require('node:fs').readFileSync(require.resolve('../public/smart.js'),'utf8'),scope);
+  const year={id:1,provider:'Muster-Gas GmbH',kind:'gas',household_id:null,amount_cents:365000,
+    period_start:'2026-01-01',period_end:'2026-12-31',shares:{1:182500,2:182500}};
+  const quarter={id:2,provider:'Wasser',kind:'wasser',household_id:2,amount_cents:9000,
+    period_start:'2026-10-15',period_end:'2026-11-14',shares:{2:9000}};
+  const rows=[year,quarter];
+  assert.equal(scope.monthlyCosts(rows,rows,'2026-12','').shared,31000,'Dezember: 31 von 365 Tagen');
+  assert.equal(scope.monthlyCosts(rows,rows,'2026-02','').shared,28000);
+  assert.equal(scope.monthlyCosts(rows,rows,'2026-02','1').shared,14000);
+  assert.equal(scope.monthlyCosts(rows,rows,'2026-10','2').direct,4935,'17 von 31 Tagen');
+  assert.equal(scope.monthlyCosts(rows,rows,'2026-11','2').direct,4065);
+  const all=['01','02','03','04','05','06','07','08','09','10','11','12'].reduce((sum,m)=>sum+scope.monthlyCosts(rows,rows,'2026-'+m,'').shared,0);
+  assert.equal(all,365000,'über das Jahr summiert ergibt sich der volle Betrag');
+});
