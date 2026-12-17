@@ -411,6 +411,10 @@ async function handle(req,res){
        }
        if (req.method==='GET'&&p==='/api/post')
          return send(res,200,post.overview(u.searchParams.get('filter')||'open',Number(u.searchParams.get('page')||1)));
+       if (p==='/api/post/proposals/stale') {
+         if (req.method==='GET') return send(res,200,post.staleProposals(false));
+         if (req.method==='POST') return send(res,200,post.staleProposals(true,user.username));
+       }
        if (req.method==='GET'&&p==='/api/post/review-batch')
          return send(res,200,post.reviewBatch());
        if (req.method==='GET'&&p==='/api/post/ai-tasks')
