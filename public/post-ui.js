@@ -247,7 +247,8 @@ function postOverview(model){
       (cancellation&&['actionable','cancellations','deadlines','all'].includes(postFilter)
         ?'<div class="post-task-label"><strong>Kündigung prüfen</strong> '+badge(postPriority[cancellation.priority],cancellation.priority==='high'?'warn':'neutral')+
           ' <span class="muted tiny">'+(cancellation.due?postDue(cancellation.due,today):'Termin offen')+'</span></div>':''),
-      item.payment&&!item.paid_at&&item.review==='passed'?'<strong>'+E(postMoney(item.payment))+'</strong><div class="tiny muted">'+postDue(item.payment.due,today)+'</div>':'–',
+      item.payment&&!item.paid_at&&item.review==='passed'?'<strong>'+E(postMoney(item.payment))+'</strong><div class="tiny muted">'+postDue(item.payment.due,today)+'</div>':
+      postPaymentSuggestion(item)?E(postMoney(postPaymentSuggestion(item)))+'<div class="tiny muted">Vorschlag · bitte prüfen</div>':'–',
       postButton('Öffnen','open',item.id)
     ],headers);
   });
@@ -375,13 +376,20 @@ function postTaskWorkspace(doc){
       ')</summary><div class="post-task-list">'+rows(done)+'</div></details>':'')+
     (selected?postTaskPanel(selected,doc):'');
 }
+// Without a confirmed payment the form starts from HOM's unconfirmed suggestion, marked as such.
+function postPaymentSuggestion(doc){
+  return !doc.payment&&!doc.paid_at&&doc.analysis?.payment_suggestion||null;
+}
 function postPaymentForm(doc){
-  const value=doc.payment;
+  const suggestion=postPaymentSuggestion(doc);
+  const value=doc.payment||suggestion;
   return '<form class="post-form" data-post-form="payment">'+
+    (suggestion?'<p class="notice info post-wide"><strong>Vorschlag '+(suggestion.source==='text'?'aus dem Dokumenttext':'der KI')+
+      ', bitte mit dem Original vergleichen.</strong> '+E(suggestion.reason||'')+' Erst mit „Zahlungsdaten bestätigen“ wird daraus eine Zahlung.</p>':'')+
     '<label>Betrag<input name="amount" required type="number" step="0.01" min="0.01" max="1000000000" value="'+
     (value?(value.amount_cents/100).toFixed(2):'')+'"></label>'+
     '<label>Währung<select name="currency">'+postOptions({EUR:'EUR',USD:'USD',CHF:'CHF',GBP:'GBP'},value?.currency||'EUR')+'</select></label>'+
-    '<label>Zahlungsempfänger<input name="recipient" required maxlength="180" value="'+E(value?.recipient||doc.analysis?.payment_recipient)+'"></label>'+
+    '<label>Zahlungsempfänger<input name="recipient" required maxlength="180" value="'+E(value?.recipient||doc.analysis?.payment_recipient||'')+'"></label>'+
     '<label>Rechnungsnummer<input name="invoice_number" maxlength="180" value="'+E(value?.invoice_number||doc.analysis?.invoice_number)+'"></label>'+
     '<label>Rechnungsdatum<input name="invoice_date" type="date" value="'+E(doc.analysis?.invoice_date)+'"></label>'+
     '<label>Fälligkeit<input name="due" type="date" value="'+E(value?.due)+'"></label>'+
@@ -463,7 +471,9 @@ function postDetail(doc){
       (!doc.review_control&&doc.review==='passed'&&info.type?postButton('Paperless-Titel aktualisieren','rename'):'')+
       (changeable&&!doc.review_control&&!postBatch&&doc.review!=='passed'?postButton('Prüfung bestätigen','approve'):'')+
       (payment&&doc.payment_revision&&!doc.paid_at&&doc.review==='passed'&&(!doc.review_control||doc.tasks.some(task=>task.kind==='pay'))?postButton('Als bezahlt markieren','paid',doc.payment_revision,'primary'):'')+'</div>'+
-      (changeable&&!doc.paid_at?'<details class="post-details"><summary>Zahlungsdaten bearbeiten</summary>'+postPaymentForm(doc)+'</details>':'')+
+      (changeable&&!doc.paid_at?'<details class="post-details"'+(postPaymentSuggestion(doc)?' open':'')+'><summary>'+
+        (postPaymentSuggestion(doc)?'Zahlbetrag prüfen: '+E(postMoney(postPaymentSuggestion(doc)))+' (Vorschlag)':'Zahlungsdaten bearbeiten')+
+        '</summary>'+postPaymentForm(doc)+'</details>':'')+
     '</section>';
   const taskCard=    '<section class="card"><h2>Aufgaben</h2>'+
       (changeable&&!doc.review_control&&info.proposals?.length?'<h3>Vorschläge zur Freigabe</h3>'+
