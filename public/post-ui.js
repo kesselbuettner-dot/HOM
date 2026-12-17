@@ -3,7 +3,7 @@
 const postSections={
   human:'Prüfstapel',actionable:'Zu bearbeiten',
   open:'Offene Aufgaben',payments:'Offene Zahlungen',deadlines:'Fristen',cancellations:'Kündigung prüfen',
-  technical:'Technische Fehler',history:'Altbestand bezahlt',new:'Neue Dokumente',review:'Prüfbedarf',done:'Erledigte Vorgänge',all:'Alle Dokumente'
+  technical:'Technische Fehler',history:'Altbestand bezahlt',new:'Neue Dokumente',review:'Prüfbedarf',done:'Erledigte Vorgänge',irrelevant:'Nicht relevant',all:'Alle Dokumente'
 };
 const postReview={
   queued:'Wartet auf KI-Prüfung',running:'Wird geprüft',passed:'Erfolgreich geprüft',
@@ -23,8 +23,10 @@ const postEvents={
   manual:'Manuelle Prüfung erforderlich',passed:'KI-Prüfung abgeschlossen',retry:'Wiederholung geplant',
   failed:'Technisch ungeprüft',task_upsert:'Aufgabe angelegt oder aktualisiert',access_removed:'Archivfreigabe entzogen',
   mail_send:'E-Mail-Versand',unchanged:'Analyse weiterhin gültig',manual_retry:'Erneute Prüfung angefordert',manual_approved:'Prüfung manuell bestätigt',
-  payment_confirmed:'Zahlung manuell bestätigt',payment_edited:'Zahlungsdaten erfasst',task_created:'Aufgabe angelegt',task_edited:'Aufgabe bearbeitet'
+  payment_confirmed:'Zahlung manuell bestätigt',payment_edited:'Zahlungsdaten erfasst',task_created:'Aufgabe angelegt',task_edited:'Aufgabe bearbeitet',
+  marked_irrelevant:'Als nicht relevant markiert',learned_irrelevant:'Automatisch als nicht relevant erkannt',marked_relevant:'Wieder als relevant markiert'
 };
+const postIrrelevant={foreign:'Nicht für dieses Haus',info:'Nur Information oder AGB'};
 const postKinds={pay:'Zahlung',repair:'Reparaturanfrage',cancel:'Kündigung',review:'Bescheidprüfung',reply:'Rückfrage oder Antwort',monitor:'Wiedervorlage',submit:'Unterlagen',other:'Sonstige Aufgabe'};
 let postFilter='actionable',postPage=1,postId=null,postMode='overview',postRequest=0,postPoll=null;
 
@@ -219,10 +221,11 @@ function postOverview(model){
       badge(postTaskStatus[task.status],task.status==='done'?'neutral':'')+
       (task.due?' <span class="muted tiny">'+postDue(task.due,today)+'</span>':'')+'</div>').join(''):
       item.review==='passed'&&!item.tasks.length?'Kein Handlungsbedarf':'–';
+    const marked=item.irrelevant?'<div>'+badge('Nicht relevant · '+(postIrrelevant[item.irrelevant]||''),'neutral')+'</div>':'';
     return tr([
       '<strong>'+E(item.title)+'</strong><div class="muted tiny">'+E(postTypes[item.analysis?.type]||'')+'</div>',
       badge(postReview[item.review],['manual','failed'].includes(item.review)?'warn':'neutral'),
-      open+(item.analysis?.proposals?.length?'<div class="tiny muted">'+Number(item.analysis.proposals.length)+' Folgeaufgaben zur Freigabe</div>':'')+
+      marked+(item.irrelevant?'':open)+(item.analysis?.proposals?.length?'<div class="tiny muted">'+Number(item.analysis.proposals.length)+' Folgeaufgaben zur Freigabe</div>':'')+
       (cancellation&&['actionable','cancellations','deadlines','all'].includes(postFilter)
         ?'<div class="post-task-label"><strong>Kündigung prüfen</strong> '+badge(postPriority[cancellation.priority],cancellation.priority==='high'?'warn':'neutral')+
           ' <span class="muted tiny">'+(cancellation.due?postDue(cancellation.due,today):'Termin offen')+'</span></div>':''),
@@ -421,7 +424,7 @@ function postDetail(doc){
       return '<dt>'+E(label)+'</dt><dd>'+E(value)+(fact?.evidence?'<p class="tiny muted">'+E(fact.evidence)+'</p>':'')+'</dd>';
     }).join('')+'</dl>':'';
   const history=doc.history.map(entry=>tr([E(postTime(entry.at)),E(entry.actor),E(postEvents[entry.event]||entry.event),
-    E(entry.event==='review_decision'?postDecisions[entry.detail]:entry.event==='task_upsert'?postKinds[entry.detail]:entry.detail)])).join('');
+    E(entry.event==='review_decision'?postDecisions[entry.detail]:['marked_irrelevant','learned_irrelevant','marked_relevant'].includes(entry.event)?postIrrelevant[entry.detail]:entry.event==='task_upsert'?postKinds[entry.detail]:entry.detail)])).join('');
   const actions=postButton(postAiReturn?'Zu den KI-Aufgaben':'Zur Übersicht','back')+
     '<a class="btn primary small" href="'+E(doc.url)+'" target="_blank" rel="noopener noreferrer">Original in Paperless ↗</a>';
   const reviewCard='<section class="card"><h2>Dokumentenprüfung</h2>'+
@@ -468,13 +471,24 @@ function postDetail(doc){
     '<button type="submit" class="btn primary small">Zuordnung speichern</button></form></section>':'';
   return page(E(doc.title),'Paperless-Dokument '+doc.id,actions)+
     postBatchControls(changeable,doc.review==='passed')+
-    '<div class="post-status-grid">'+[['Dokumentenprüfung',postReview[doc.review]],['Vorgang',taskState],['Archiv',postArchive[doc.archive]]]
+    '<div class="post-status-grid">'+[['Dokumentenprüfung',doc.irrelevant&&['queued','running'].includes(doc.review)?'Keine KI-Prüfung nötig':postReview[doc.review]],['Vorgang',doc.irrelevant?'Nicht relevant':taskState],['Archiv',postArchive[doc.archive]]]
       .map(([label,text])=>'<div class="card"><div class="muted tiny">'+E(label)+'</div><strong>'+E(text)+'</strong></div>').join('')+
     '</div><div class="post-review-layout">'+postPreview(doc)+
-    '<div class="post-review-content">'+routingCard+(routing?.booking?bookingCard(doc):routing?.bookingNote?'<p class="notice info">'+E(routing.bookingNote)+'</p>':'')+learningHints(doc)+postDecisionForm(doc,changeable)+
+    '<div class="post-review-content">'+postRelevanceCard(doc)+(doc.irrelevant?'':routingCard)+(routing?.booking?bookingCard(doc):routing?.bookingNote?'<p class="notice info">'+E(routing.bookingNote)+'</p>':'')+learningHints(doc)+postDecisionForm(doc,changeable)+
     (postAiReturn?taskCard+reviewCard:doc.review_control?reviewCard+taskCard:doc.tasks.length?taskCard+reviewCard:reviewCard+taskCard)+'</div></div>'+
     '<section class="card post-history"><h2>Bearbeitungshistorie</h2>'+
     table(['Zeitpunkt','Bearbeitet von','Änderung','Details'],history?[history]:[],empty('◇','Noch keine Änderungen',''))+'</section>';
+}
+function postRelevanceCard(doc){
+  const marked=doc.irrelevant;
+  if(marked)return '<section class="card"><h2>Nicht relevant</h2><p><strong>'+E(marked.label)+'</strong></p><p class="muted">'+
+    E((marked.learned?'Automatisch erkannt aus deinen früheren Entscheidungen':'Markiert von '+marked.actor)+' · '+postTime(marked.at))+
+    '. Das Dokument erscheint in keiner Arbeitsliste, die KI prüft es nicht und es entstehen keine Aufgaben oder Buchungen. In Paperless bleibt es unverändert.</p>'+
+    '<div class="post-actions">'+postButton('Doch relevant','relevant')+'</div></section>';
+  return '<details class="card post-details"><summary><strong>Betrifft dieses Dokument das Haus nicht?</strong></summary>'+
+    '<p class="muted">Das Dokument wird aus allen Arbeitslisten genommen, offene Aufgaben werden geschlossen. In Paperless wird nichts gelöscht. '+
+    'Nach drei gleichen Entscheidungen zu Absender und Dokumentart ordnet HOM solche Dokumente selbst ein.</p>'+
+    '<div class="post-actions">'+postButton('Nicht für dieses Haus','irrelevant','foreign')+postButton('Nur Information oder AGB','irrelevant','info')+'</div></details>';
 }
 function postDecisionForm(doc,changeable){
   const control=doc.review_control;
@@ -692,6 +706,12 @@ document.addEventListener('click',async event=>{
     if (command==='select_task') postMailTask={doc:postId,task:Number(value)};
     if (command==='mail_sync'||command==='mail_read') await postCorrespondence(value,{action:command.slice(5)});
     if (command==='discard_proposal') await postChange({action:'discard_proposal',task_type:value});
+    if (command==='irrelevant') {
+      const batch=postBatch;
+      await postChange({action:'irrelevant',reason:value});
+      if (batch&&batch===postBatch) advancePostBatch();
+    }
+    if (command==='relevant') await postChange({action:'relevant'});
     if (view==='post') await renderPost();
   } catch (err) {
     notify(err.message,true);
