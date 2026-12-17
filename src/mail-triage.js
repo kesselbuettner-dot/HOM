@@ -10,6 +10,7 @@ const {createMailRules}=require('./mail-rules');
 const QUARANTINE='HOM-Werbung-Pruefen';
 const COUPON='COUPON!';
 const HOLD_MS=14*86400000;
+const MAINTENANCE_MS=10*60000;
 const MAX_SOURCE=192*1024;
 const MAX_NEWSLETTER_SOURCE=512*1024;
 const MAX_TEXT=12000;
@@ -87,6 +88,7 @@ function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,p
   const ready=garlic.ready&&Boolean(user&&secretFile);
   let running=null,timer=null,backlogTimer=null,lastError=null,lastRun=null,fullSince=0;
   let inboxValidity=null;
+  let lastMaintenance=-Infinity,maintenanceError=null;
   let seenPromotions=null,fastMoved=0;
   const checkedUids=new Set();
   db.exec("CREATE TABLE IF NOT EXISTS mail_triage (account TEXT NOT NULL, message_id TEXT NOT NULL, state TEXT NOT NULL, "+
@@ -335,7 +337,31 @@ function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,p
         if (!client.capabilities.has('X-GM-EXT-1')) throw new Error('Gmail-IMAP-Erweiterungen fehlen.');
         stage='Der Gmail-Posteingang konnte nicht vollständig geprüft werden.';
         if(mode==='quarantine'&&mailRules.status().rules.enabled){
-          await mailRules.sync(client,await client.list(),garlic,{fullSince});
+          const mailboxes=await client.list();
+          // The rules replace the inbox scan and "Posteingang aufräumen", not the background housekeeping:
+          // emptying the old ad folder, expiring coupons, Paperless-imported and old delivery mails.
+          // It runs at most every ten minutes, so the five-second backlog loop stays fast, and its
+          // failure never blocks the rules.
+          if(clock()-lastMaintenance>=MAINTENANCE_MS){
+            lastMaintenance=clock();
+            maintenanceError=null;
+            try{
+              if(archiveCleanup){
+                stage='Als importiert markierte Paperless-Mails konnten nicht vollständig bearbeitet werden.';
+                await archiveCleanup.sync(client,mailboxes);
+              }
+              if(deliveryCleanupEnabled){
+                stage='Ältere Paketmeldungen konnten nicht vollständig bearbeitet werden.';
+                await deliveryCleanup.sync(client,mailboxes);
+              }
+              if(includeCoupons||mailboxes.some(box=>box.path===QUARANTINE)){
+                stage='Die Werbeablage konnte nicht vollständig bearbeitet werden.';
+                await quarantine(client,mailboxes);
+              }
+            }catch{maintenanceError=stage;}
+            stage='Der Gmail-Posteingang konnte nicht vollständig geprüft werden.';
+          }
+          await mailRules.sync(client,mailboxes,garlic,{fullSince});
           if(!mailRules.status().progress?.remaining)fullSince=0;
           lastError=null;
           return;
@@ -385,7 +411,7 @@ function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,p
     const candidates=mode==='preview'?db.prepare("SELECT p.subject FROM mail_triage_preview p JOIN mail_triage t "+
       "ON t.account=p.account AND t.message_id=p.message_id WHERE p.account=? AND t.state='candidate' ORDER BY t.changed_at DESC LIMIT 10")
       .all(account).map(row=>row.subject):[];
-    return {mailRules:{...mailRules.status(),ai:garlic.activity?.()??null},mode:activated?mode:'off',ready,automatic,running:Boolean(running),lastRun,lastError,counts,candidates,folder:QUARANTINE,
+    return {mailRules:{...mailRules.status(),ai:garlic.activity?.()??null},mode:activated?mode:'off',ready,automatic,running:Boolean(running),lastRun,lastError:lastError||(mailRules.status().rules.enabled?maintenanceError:null),counts,candidates,folder:QUARANTINE,
       inboxPromotions:seenPromotions,fastMoved,inboxCleanup:mode==='quarantine'&&inboxCleanup,
       inboxCleanupAvailable:mode==='quarantine'&&ready,deliveryInbox:deliveryCleanup?.inboxStatus()??null,
       couponLabel:includeCoupons&&mode==='quarantine'?COUPON:null,archiveCleanup:archiveCleanup?.status()??null,

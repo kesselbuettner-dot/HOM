@@ -109,3 +109,32 @@ test('Zahlungsarten und Fußzeilen schützen Werbung nicht mehr, echte Rechnunge
     assert.deepEqual(moved,[[1,'Trash']]);
   }finally{db.close();}
 });
+
+test('Regelmäßige Läufe lesen Metadaten nur für Mails, die noch eine Entscheidung brauchen',async()=>{
+  const db=new DatabaseSync(':memory:');
+  try{
+    const now=Date.parse('2026-12-01T12:00:00Z');
+    const texts={},messages=[];
+    for(let uid=1;uid<=3;uid++){texts[uid]='Hallo, hier ist eine kurze persönliche Nachricht Nummer '+uid+'.';messages.push(message(uid,40,now));}
+    const {client,parse}=fixture({messages,texts});
+    const fetched=[],fetchAll=client.fetchAll;
+    client.fetchAll=async ids=>{fetched.push([...ids]);return fetchAll(ids);};
+    client.mailbox={uidValidity:7n};
+    const service=createMailRules({db,account:'settled',clock:()=>now,protectedCorrespondence:()=>false,parse});
+    const policy=defaults();policy.enabled=true;policy.categories.advertising.action='trash';service.save(policy);
+    const garlic={async classifyMail(){return {kind:'keep'};}};
+    await service.sync(client,boxes,garlic);
+    assert.deepEqual(fetched,[[1,2,3]]);
+    messages.push(message(4,1,now));texts[4]='Noch eine kurze persönliche Nachricht ohne Werbung.';
+    await service.sync(client,boxes,garlic);
+    assert.deepEqual(fetched[1],[4],'nur die neue Mail wird eingelesen');
+    assert.equal(service.status().progress.total,4);
+    assert.equal(service.status().progress.processed,4);
+    client.mailbox={uidValidity:8n};
+    await service.sync(client,boxes,garlic);
+    assert.deepEqual(fetched[2],[1,2,3,4],'neue UIDVALIDITY verwirft den Zwischenspeicher');
+    service.save(policy);
+    await service.sync(client,boxes,garlic);
+    assert.deepEqual(fetched[3],[1,2,3,4],'geänderte Regeln prüfen alles neu');
+  }finally{db.close();}
+});

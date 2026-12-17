@@ -279,3 +279,36 @@ test('Gmail gibt die Prüfung nach fehlender oder leerer Passwortdatei wieder fr
   assert.equal(connections,1);
   assert.equal(mail.status().lastError,null);
 });
+
+test('Aktive Mailregeln lassen die Hintergrundwartung höchstens alle zehn Minuten laufen und blockieren nicht bei deren Fehlern',async t=>{
+  const db=new DatabaseSync(':memory:');
+  const directory=mkdtempSync(join(tmpdir(),'hom-mail-'));
+  const secret=join(directory,'test-password');
+  writeFileSync(secret,'synthetic');
+  t.after(()=>{db.close();rmSync(directory,{recursive:true,force:true});});
+  let now=Date.parse('2026-12-01T12:00:00Z'),failArchive=true;
+  const locks=[];
+  const client={
+    capabilities:new Set(['X-GM-EXT-1','MOVE']),mailbox:{uidValidity:1n},close(){},
+    async getMailboxLock(path){locks.push(path);if(path==='Alle'&&failArchive)throw new Error('Archiv kaputt');return {release(){}};},
+    async search(){return [];},
+    async list(){return [{path:'Papierkorb',specialUse:'\\Trash'},{path:'Alle',specialUse:'\\All'}];},
+    async fetchAll(){return [];}
+  };
+  const triage=createMailTriage({db,clock:()=>now,connect:async()=>client,garlic:{ready:true},
+    config:{HOM_MAIL_MODE:'quarantine',HOM_MAIL_ARCHIVE_CLEANUP:'1',HOM_MAIL_USER:'test@example.invalid',HOM_MAIL_PASSWORD_FILE:secret}});
+  const policy=require('../src/mail-rules').defaults();policy.enabled=true;
+  triage.saveRules(policy);
+  await triage.sync();
+  assert.deepEqual(locks,['Alle','INBOX']);
+  assert.match(triage.status().lastError,/Paperless-Mails/);
+  assert.equal(triage.status().mailRules.lastError,null);
+  locks.length=0;now+=60000;
+  await triage.sync();
+  assert.deepEqual(locks,['INBOX'],'Wartung läuft nicht bei jedem Stapel');
+  locks.length=0;now+=10*60000;failArchive=false;
+  await triage.sync();
+  assert.deepEqual(locks,['Alle','INBOX']);
+  assert.equal(triage.status().lastError,null);
+  assert.equal(locks.includes('HOM-Werbung-Pruefen'),false,'keine neue Werbeablage anlegen');
+});

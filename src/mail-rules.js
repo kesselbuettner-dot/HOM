@@ -64,6 +64,10 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
   const checked=db.prepare('SELECT checked_at,category FROM mail_rule_checks WHERE account=? AND message_id=?');
   const remember=db.prepare('INSERT INTO mail_rule_checks VALUES(?,?,?,?) ON CONFLICT(account,message_id) DO UPDATE SET checked_at=excluded.checked_at,category=excluded.category');
   const saveSuggestion=db.prepare('INSERT OR IGNORE INTO mail_rule_suggestions VALUES(?,?,?,?)');
+  // UID -> time until which a regular run can skip it without fetching its metadata again
+  // (Infinity once checked). Only valid for one INBOX UIDVALIDITY and one set of rules.
+  const settled=new Map();
+  let settledValidity=null;
   const isProtected=message=>protectedCorrespondence(message)||['\\Flagged','\\Answered','\\Draft','\\Deleted'].some(flag=>message.flags?.has(flag))||
     message.labels?.has('\\Important')||message.labels?.has('Paperless-importiert');
   function status(){
@@ -76,6 +80,7 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
     db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key,JSON.stringify(next));
     rules=next;
     db.prepare('DELETE FROM mail_rule_checks WHERE account=?').run(account);
+    settled.clear();
     return status();
   }
   async function sync(client,mailboxes,garlic,{fullSince=0}={}){
@@ -87,7 +92,8 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
     lastError=null;
     const checkpoint=()=>{progress.updatedAt=clock();persist();};
     // Negative timestamps are deferred attempts, not completed checks.
-    const retry=(message,at=clock()+600000,category=null)=>remember.run(account,message.emailId,-at,category);
+    const settle=(message,until)=>{if(!fullSince)settled.set(message.uid,until);};
+    const retry=(message,at=clock()+600000,category=null)=>{remember.run(account,message.emailId,-at,category);settle(message,at);};
     const trackingNumber=hasTrackingNumber;
     const candidates=[];
     let successes=0,failures=0,lastFailure=null;
@@ -150,6 +156,7 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
         }
       }
       remember.run(account,message.emailId,clock(),category);
+      settle(message,Infinity);
       progress.checked++;progress.processed++;progress.remaining--;
       checkpoint();
     }
@@ -203,18 +210,25 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
     try{
       const ids=await client.search(fullSince?{all:true}:{seen:false},uid);
       progress.total=ids.length;checkpoint();
+      const validity=String(client.mailbox?.uidValidity??'');
+      if(validity!==settledValidity){settled.clear();settledValidity=validity;}
+      // Regular runs only fetch metadata for mails that still need a decision.
+      const fresh=fullSince?ids:ids.filter(id=>!(settled.get(id)>clock()));
+      progress.scanned+=ids.length-fresh.length;progress.processed+=ids.length-fresh.length;
       const promotions=new Set(await client.search({gmraw:'category:promotions'},uid));
       const social=new Set(await client.search({gmraw:'category:social'},uid)),pending=[];
-      for(let offset=0;offset<ids.length;offset+=2000){
-        const messages=await client.fetchAll(ids.slice(offset,offset+2000),meta,uid);
+      for(let offset=0;offset<fresh.length;offset+=2000){
+        const messages=await client.fetchAll(fresh.slice(offset,offset+2000),meta,uid);
         for(const message of messages){
           progress.scanned++;
           if(!message.emailId){progress.processed++;continue;}
           const row=checked.get(account,message.emailId),checkedAt=row?.checked_at||0;
+          if(checkedAt>0&&!fullSince)settle(message,Infinity);
+          else if(checkedAt<0&&clock() < -checkedAt)settle(message,-checkedAt);
           if(!fullSince&&message.flags?.has('\\Seen')||
             checkedAt>0&&(!fullSince||checkedAt>=fullSince)||
             checkedAt<0&&clock() < -checkedAt){progress.processed++;continue;}
-          if(isProtected(message)||message.size>512*1024){remember.run(account,message.emailId,clock(),null);progress.processed++;continue;}
+          if(isProtected(message)||message.size>512*1024){remember.run(account,message.emailId,clock(),null);settle(message,Infinity);progress.processed++;continue;}
           pending.push({message,checkedAt,known:checkedAt<0&&categories[row?.category]?row.category:null});
         }
         progress.remaining=pending.length;checkpoint();
