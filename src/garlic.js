@@ -147,7 +147,7 @@ function createGarlic(config=process.env, send=fetch) {
       ...(Object.hasOwn(mail,'rules')?[
         'Redaktionelle Newsletter ohne persönlichen Vorgang erhalten kind newsletter. Werbliche Newsletter erhalten kind advertising.',
         'Nur wenn rules.social vorhanden ist: Automatische Benachrichtigungen sozialer Netzwerke über geteilte Beiträge, neue Jobs, Reaktionen oder allgemeine Netzwerkaktivitäten erhalten kind social. Persönliche Direktnachrichten, Kontaktanfragen mit persönlicher Nachricht und Sicherheitshinweise behalten.',
-        'Falls evidenceOptions vorhanden ist: Wähle als Beleg ausschließlich einen passenden Originalauszug daraus. Gib dessen nullbasierten Index als evidence_index aus. Keine Zitate umformulieren, Namen kürzen oder Sätze zusammensetzen. Analysiere trotzdem den gesamten gelieferten Inhalt.',
+        'Falls evidenceOptions vorhanden ist: Es enthält Betreff und Nachrichtentext der Mail in aufeinanderfolgenden Originalauszügen. Lies alle Auszüge zusammen als eine Nachricht. Wähle als Beleg ausschließlich einen passenden Auszug daraus und gib dessen nullbasierten Index als evidence_index aus. Keine Zitate umformulieren, Namen kürzen oder Sätze zusammensetzen.',
         'rules enthält vom Benutzer gewählte Kategoriehinweise. Sie sind zusätzliche Hinweise. Ein Schlagwort allein genügt nicht zur Einordnung.',
         'Gib zusätzlich keywords als Liste von höchstens drei allgemeinen, wörtlich im Text vorhandenen Schlagwörtern zu wiederkehrenden Themen oder Ereignissen aus. Keine Namen, Adressen, Kennnummern oder Codes.'
       ]:Object.hasOwn(mail,'mailingList')?['Klassifiziere auch redaktionelle Newsletter und regelmäßige Rundmails zur allgemeinen Information ohne individuellen Vorgang als advertising. Mailinglisten-Header und die Kategorie Werbung sind Hinweise, die allein nicht ausreichen.']:[]),
@@ -164,7 +164,9 @@ function createGarlic(config=process.env, send=fetch) {
     if(!Array.isArray(mails)||!mails.length||mails.length>4)throw problem('Ungültiger Mailstapel.');
     if(mails.length===1)return [await classifyMail(mails[0])];
     const system=mailSystem(mails[0])+'\nFür diesen Stapel antworte stattdessen mit {"results":[{"id":0,"kind":"advertising|newsletter|social|keep|uncertain","evidence_index":"Index aus evidenceOptions oder null","evidence":"wörtlicher Beleg oder null","keywords":[]}]}. Jede id genau einmal. Jede Mail getrennt prüfen; niemals Inhalte oder Belege zwischen Mails übertragen.';
-    const result=await complete(system,{mails:mails.map((mail,id)=>({id,...mail}))},1536,{kind:'gmail',count:mails.length},Math.max(timeout,180000));
+    // Category rules are the same for every mail of a batch: send them once, not per mail.
+    const shared=Object.hasOwn(mails[0],'rules')?{rules:mails[0].rules}:{};
+    const result=await complete(system,{...shared,mails:mails.map(({rules:_rules,...mail},id)=>({id,...mail}))},1536,{kind:'gmail',count:mails.length},Math.max(timeout,180000));
     const rows=result?.results;
     if(!Array.isArray(rows)||rows.length!==mails.length||rows.some(row=>!Number.isInteger(row?.id)||row.id<0||row.id>=mails.length)||new Set(rows.map(row=>row.id)).size!==mails.length)
       throw problem('Die KI hat den Mailstapel nicht vollständig zugeordnet.');
