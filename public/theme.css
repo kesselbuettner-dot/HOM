@@ -324,3 +324,7 @@ footer{color:var(--muted)}
 .pill.kind-internet{--kc:var(--kind-internet)}.pill.kind-lebensmittel{--kc:var(--kind-lebensmittel)}.pill.kind-sonstiges{--kc:var(--kind-sonstiges)}
 [data-mode="dark"] :is(input,select,textarea):not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]){color-scheme:dark}
 [data-mode="dark"] #toast{box-shadow:0 12px 30px rgba(0,0,0,.5)}
+
+/* Zählerwechsel: Kontrollkästchen im Formular */
+.check-line{display:flex;align-items:center;gap:10px;font-weight:600;color:var(--ink);cursor:pointer}
+.check-line input{width:18px;height:18px;margin:0;accent-color:var(--accent)}

@@ -61,6 +61,8 @@ Die folgenden Regeln werden explizit angewandt. **Bitte vor einer tatsächlichen
 
 1. **Rechnungsjahr:** Jede Rechnung gehört zum Kalenderjahr, in dem ihr **Leistungszeitraum endet**. Eine Rechnung, die mehrere Kalenderjahre umfasst, wird noch **nicht** anteilig aufgeteilt.
 2. **Verbrauch:** Die Differenz von Zählerständen zwischen Rechnungsanfang und -ende zählt. Fehlende Stände werden **nur innerhalb** zweier tatsächlicher Ablesungen linear interpoliert. Keine Extrapolation und keine Schätzung bei fehlenden Ständen.
+   **Zählerwechsel und Überlauf:** Eine Ablesung kann als Wechsel markiert werden. Sie enthält den Endstand des alten und den Startstand des neuen Zählers; der Verbrauch wird über den Wechsel hinweg addiert. Ein rückläufiger Stand ohne diese Markierung bleibt ein Fehler.
+   **Ein- und Auszüge, Flächenänderungen:** Personenzahl und Wohnfläche können ab einem Datum geändert werden. Umlagen nach Personen oder Fläche (auch für den Gemeinschaftsverbrauch) werden tagesgenau anteilig über den Rechnungszeitraum gewichtet. Die erste Änderung sichert die bisherigen Werte als Ausgangsstand.
 3. **Haupt-/Unterzähler:** Wenn für eine Kostenart ein Hauptzähler vorhanden ist, wird die nicht durch Unterzähler erfasste Differenz nach dem gewählten Gemeinschaftsschlüssel verteilt. Bei einem negativen Rest wird die Rechnung als fehlerhaft gemeldet und **nicht** verteilt.
 4. **Ohne Hauptzähler:** Bei verbrauchsbasierter Umlage wird nur nach den vorhandenen Unterzählern verteilt; die Summe der Unterzähler wird dann als Umlagebasis verwendet.
 5. **Centgenau:** Rechnungsbeträge werden als ganze Cent gespeichert. Die Summe der verteilten Anteile entspricht exakt dem Rechnungsbetrag; Restcents gehen nach dem größten Nachkomma-Rest und anschließend nach Haushalts-ID an die Haushalte.
@@ -70,12 +72,10 @@ Die folgenden Regeln werden explizit angewandt. **Bitte vor einer tatsächlichen
 
 ### Noch nicht umgesetzt / für eine spätere Ausbaustufe
 
-- Bewohnerwechsel und Wohnflächenänderungen als historisierte, zeitanteilige Abrechnungsgrundlagen.
 - Rechtssichere Heizkostenverordnung, Warmwassertrennung, CO₂-Kostenaufteilung, gesetzliche Pflichtangaben, Prüfung von umlagefähigen Kosten sowie formelle Betriebskostenabrechnungen.
-- Zählerwechsel/Überläufe, mit denen negative Verbrauchsdifferenzen zuverlässig als separater Vorgang verarbeitet werden.
-- Automatische PDF-Rechnungserkennung/OCR. Rechnungsfelder werden zunächst **manuell** erfasst; Originalbeleg wird unverändert abgelegt.
 - Abgeschlossenes, unveränderliches Jahresarchiv mit Versionierung und Buchungssperre.
-- Separate Benutzerkonten, Haushaltsrollen und ein revisionssicheres Änderungsprotokoll. Auf dem NAS gibt es bereits einen gemeinsamen Login mit gleichen Rechten.
+- Ein revisionssicheres Änderungsprotokoll (wer hat wann was geändert). Getrennte Benutzerkonten mit Rollen gibt es bereits, siehe BENUTZERVERWALTUNG.md.
+- Rechnungen, deren Zeitraum über einen Jahreswechsel reicht, anteilig auf beide Jahre aufteilen.
 
 **Das Programm ist eine private Kosten- und Prognoserechenhilfe, nicht automatisch eine rechtsverbindliche Mieter- oder Heizkostenabrechnung.** Kein Produktivbetrieb als öffentlich erreichbarer Webserver ohne zusätzliche Zugangskontrolle und Sicherheitsprüfung.
 

@@ -53,6 +53,16 @@ CREATE TABLE IF NOT EXISTS provider_installments (
  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_provider_installments_tariff ON provider_installments(tariff_id,valid_from);
+CREATE TABLE IF NOT EXISTS household_changes (
+ id INTEGER PRIMARY KEY,
+ household_id INTEGER NOT NULL REFERENCES households(id) ON DELETE CASCADE,
+ valid_from TEXT NOT NULL,
+ area_m2 REAL NOT NULL CHECK(area_m2>=0),
+ occupants INTEGER NOT NULL CHECK(occupants>=0),
+ note TEXT NOT NULL DEFAULT '',
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ UNIQUE(household_id,valid_from)
+);
 CREATE TABLE IF NOT EXISTS standing_orders (
  id INTEGER PRIMARY KEY,
  household_id INTEGER NOT NULL REFERENCES households(id) ON DELETE RESTRICT,
@@ -84,6 +94,8 @@ addMissingColumns('tariffs',{
   recurring_cost_mode:"TEXT NOT NULL DEFAULT 'invoice'",
   recurring_distribution:"TEXT NOT NULL DEFAULT 'area'"
 });
+// Zählerwechsel/Überlauf: Endstand des alten Zählers; value_milli ist dann der Startstand des neuen.
+addMissingColumns('readings',{old_final_milli:'INTEGER'});
 addMissingColumns('invoices',{
   gas_calorific_kwh_m3:'REAL',
   gas_condition_factor:'REAL',
@@ -91,19 +103,19 @@ addMissingColumns('invoices',{
   paperless_document_id:'INTEGER'
 });
 function all(table) {
-  const valid=['households','meters','readings','tariffs','invoices','payments','standing_orders','provider_installments','settings'];
+  const valid=['households','meters','readings','tariffs','invoices','payments','standing_orders','provider_installments','household_changes','settings'];
   if (!valid.includes(table)) throw new Error('Ungültige Tabelle.');
   return db.prepare(`SELECT * FROM ${table} ORDER BY id DESC`).all();
 }
-function snapshot() { return Object.fromEntries(['households','meters','readings','tariffs','invoices','payments','standing_orders','provider_installments'].map(k=>[k,all(k)])); }
+function snapshot() { return Object.fromEntries(['households','meters','readings','tariffs','invoices','payments','standing_orders','provider_installments','household_changes'].map(k=>[k,all(k)])); }
 function insert(table,values) {
-  if (!['households','meters','readings','tariffs','invoices','payments','standing_orders','provider_installments'].includes(table)) throw new Error('Ungültiger Datentyp.');
+  if (!['households','meters','readings','tariffs','invoices','payments','standing_orders','provider_installments','household_changes'].includes(table)) throw new Error('Ungültiger Datentyp.');
   const keys=Object.keys(values);if(!keys.length)throw new Error('Keine Angaben.');
   const stmt=db.prepare(`INSERT INTO ${table} (${keys.join(',')}) VALUES (${keys.map(()=>'?').join(',')})`);
   const rv=stmt.run(...Object.values(values));return Number(rv.lastInsertRowid);
 }
 function del(table,id) {
-  if (!['households','meters','readings','tariffs','invoices','payments','standing_orders','provider_installments'].includes(table)) throw new Error('Ungültiger Datentyp.');
+  if (!['households','meters','readings','tariffs','invoices','payments','standing_orders','provider_installments','household_changes'].includes(table)) throw new Error('Ungültiger Datentyp.');
   return Number(db.prepare(`DELETE FROM ${table} WHERE id=?`).run(id).changes);
 }
 function atomic(fn) { db.exec('BEGIN IMMEDIATE'); try {const r=fn(); db.exec('COMMIT');return r;} catch(e){db.exec('ROLLBACK');throw e;} }

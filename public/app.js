@@ -16,7 +16,7 @@ const KindsOptions=Object.entries(kinds).map(([value,label])=>({value,label}));
 labels.ki='KI-Warteschlange';
 labels.documentCleanup='Dokumente aufräumen';
 labels.myTasks='Meine Aufgaben';
-let db={households:[],meters:[],readings:[],tariffs:[],invoices:[],payments:[],standing_orders:[],provider_installments:[]},report=null;
+let db={households:[],meters:[],readings:[],tariffs:[],invoices:[],payments:[],standing_orders:[],provider_installments:[],household_changes:[]},report=null;
 let account=null, houseTitle='Villa Kunterbunt', users=[];
 let view='dashboard', year=new Date().getFullYear(), modalType='', editingID=null, forecastResult=null, timer;
 const root=$('content');
@@ -201,11 +201,19 @@ function dashboard(){
   ${noHouse||!db.meters.length||!db.invoices.length?`<section class="card"><div class="card-head"><h2>In drei Schritten starten</h2></div><div class="legend-list"><div>① <b>Haushalte</b> mit Fläche und Personen anlegen</div><div>② <b>Zähler</b> und Ablesewerte erfassen</div><div>③ <b>Rechnungen</b> samt Umlageschlüssel hinterlegen</div></div><p class="report-footnote">Danach erzeugt die Jahresabrechnung automatisch Kostenanteile, Nachzahlungen und Guthaben.</p></section>`:''}</div></div>
   <section class="card dashboard-wide"><div class="card-head"><div><h2>Aktuelle Rechnungen</h2><p>Die letzten erfassten Belege</p></div><button class="btn secondary small" data-nav="invoices">Alle anzeigen</button></div>${table(['Lieferant','Kategorie','Zeitraum','Betrag'],db.invoices.slice(0,5).map(i=>tr([`<b>${E(i.provider)}</b>`,kindBadge(i.kind),`${dateDE(i.period_start)} – ${dateDE(i.period_end)}`,`<b>${currency(i.amount_cents)}</b>`])),empty('▤','Keine Rechnungen','Erfasst Eure erste Rechnung.'))}</section>`;
 }
-function households(){return page('Haushalte','Wohneinheiten, Wohnfläche und Personenzahl verwalten.',addButton('household','Haushalt anlegen'))+`<section class="card">${table(['Haushalt','Wohnfläche','Personen','Status','Aktion'],db.households.map(h=>tr([`<strong>${E(h.name)}</strong>`,`${number(h.area_m2)} m²`,number(h.occupants),badge(h.active?'Aktiv':'Inaktiv',h.active?'':'neutral'),`<div class="table-actions">${editBtn('household',h.id)}${delBtn('households',h.id)}</div>`])),empty('⌂','Noch keine Haushalte','Für die Kostenverteilung zunächst Haushalte anlegen.',addButton('household','Haushalt anlegen')))}</section><div class="notice info" style="margin-top:18px">Wohnflächen und Personen werden in dieser Version als aktuelle Werte verwendet. Bei Bewohnerwechsel oder veränderten Flächen bitte getrennte Abrechnungszeiträume prüfen.</div>`;}
+function households(){
+ const changes=(db.household_changes||[]).slice().sort((a,b)=>a.household_id-b.household_id||b.valid_from.localeCompare(a.valid_from));
+ const history=changes.map(c=>{const h=db.households.find(x=>x.id===c.household_id);const base=c.valid_from<='1900-01-01';
+   return tr([`<strong>${E(h?.name||'?')}</strong>`,base?'<span class="muted">Ausgangswerte</span>':dateDE(c.valid_from),`${number(c.area_m2)} m²`,number(c.occupants),E(c.note||''),
+   base?'':`<div class="table-actions">${delBtn('household_changes',c.id)}</div>`]);});
+ return page('Haushalte','Wohneinheiten, Wohnfläche und Personenzahl verwalten.',addButton('household','Haushalt anlegen'))+
+ `<section class="card">${table(['Haushalt','Wohnfläche','Personen','Status','Aktion'],db.households.map(h=>tr([`<strong>${E(h.name)}</strong>`,`${number(h.area_m2)} m²`,number(h.occupants),badge(h.active?'Aktiv':'Inaktiv',h.active?'':'neutral'),`<div class="table-actions"><button class="btn secondary small" data-add="household_change" data-household="${h.id}">Wechsel erfassen</button>${editBtn('household',h.id)}${delBtn('households',h.id)}</div>`])),empty('⌂','Noch keine Haushalte','Für die Kostenverteilung zunächst Haushalte anlegen.',addButton('household','Haushalt anlegen')))}</section>`+
+ `<section class="card" style="margin-top:20px" id="householdHistory"><div class="card-head"><div><h2>Ein- und Auszüge, Flächenänderungen</h2><p>Werte gelten ab dem Datum bis zur nächsten Änderung</p></div></div>${history.length?table(['Haushalt','Gültig ab','Wohnfläche','Personen','Bemerkung','Aktion'],history):empty('⇄','Noch keine Änderungen','Zieht jemand ein oder aus oder ändert sich die Fläche, hier über „Wechsel erfassen“ eintragen.')}</section>`+
+ `<div class="notice info" style="margin-top:18px">Umlagen nach Personen oder Wohnfläche werden tagesgenau anteilig gerechnet: Zieht im Juli jemand ein, zählt die Person für die Jahresrechnung nur für die Monate ab Einzug. Die Tabelle oben zeigt die heute gültigen Werte.</div>`;}
 function meters(){
   const rows=db.meters.map(m=>{const hs=db.households.find(h=>h.id===m.household_id);const entries=db.readings.filter(r=>r.meter_id===m.id).sort((a,b)=>b.date.localeCompare(a.date));return tr([`<strong>${E(m.name)}</strong><div class="tiny muted">${E(m.code)}</div>`,kindBadge(m.kind),m.role==='main'?badge('Hauptzähler','neutral'):E(hs?.name||'–'),entries.length?`${number(entries[0].value_milli/1000)} ${E(m.unit)}<div class="tiny muted">${dateDE(entries[0].date)}</div>`:'–',`<div class="table-actions"><button class="btn secondary small" data-add="reading" data-meter="${m.id}">Ablesen</button>${editBtn('meter',m.id)}${delBtn('meters',m.id)}</div>`]);});
-  const rd=db.readings.slice().sort((a,b)=>b.date.localeCompare(a.date)).slice(0,12).map(r=>{const m=db.meters.find(m=>m.id===r.meter_id);return tr([dateDE(r.date),E(m?.name||'?'),`${number(r.value_milli/1000)} ${E(m?.unit||'')}`,`<div class="table-actions">${editBtn('reading',r.id)}${delBtn('readings',r.id)}</div>`]);});
-  return page('Zähler & Verbräuche','Haupt- und Unterzähler anlegen und Ablesungen dokumentieren.',addButton('meter','Zähler anlegen')+addButton('reading','Stand eintragen'))+`<section class="card"><div class="card-head"><div><h2>Zählerübersicht</h2><p>Zähler mit den letzten gespeicherten Ständen</p></div></div>${table(['Zähler','Art','Zuordnung','Letzter Stand','Aktion'],rows)}</section><section class="card" style="margin-top:20px"><div class="card-head"><h2>Letzte Ablesungen</h2></div>${table(['Datum','Zähler','Stand','Aktion'],rd)}</section><div class="notice info" style="margin-top:20px">Für eine verbrauchsbasierte Abrechnung sind Ablesungen am Anfang und Ende des Rechnungszeitraums nötig. Zwischenwerte können interpoliert werden; nach außen wird nie extrapoliert.</div>`;
+  const rd=db.readings.slice().sort((a,b)=>b.date.localeCompare(a.date)).slice(0,12).map(r=>{const m=db.meters.find(m=>m.id===r.meter_id);return tr([dateDE(r.date),E(m?.name||'?'),`${number(r.value_milli/1000)} ${E(m?.unit||'')}`+(r.old_final_milli!=null?`<div class="tiny muted">Zählerwechsel · alter Zähler endete bei ${number(r.old_final_milli/1000)}</div>`:''),`<div class="table-actions">${editBtn('reading',r.id)}${delBtn('readings',r.id)}</div>`]);});
+  return page('Zähler & Verbräuche','Haupt- und Unterzähler anlegen und Ablesungen dokumentieren.',addButton('meter','Zähler anlegen')+addButton('reading','Stand eintragen'))+`<section class="card"><div class="card-head"><div><h2>Zählerübersicht</h2><p>Zähler mit den letzten gespeicherten Ständen</p></div></div>${table(['Zähler','Art','Zuordnung','Letzter Stand','Aktion'],rows)}</section><section class="card" style="margin-top:20px"><div class="card-head"><h2>Letzte Ablesungen</h2></div>${table(['Datum','Zähler','Stand','Aktion'],rd)}</section><div class="notice info" style="margin-top:20px">Für eine verbrauchsbasierte Abrechnung sind Ablesungen am Anfang und Ende des Rechnungszeitraums nötig. Zwischenwerte können interpoliert werden; nach außen wird nie extrapoliert. Wird ein Zähler getauscht oder beginnt er wieder bei 0, die Ablesung am Wechseltag mit „Zählerwechsel oder Überlauf“ eintragen.</div>`;
 }
 function tariffs(){
  return page('Tarife & Verträge','Auch Internet-/Telefonverträge, monatliche Anbieterrechnungen und Kündigungstermine verwalten.',
@@ -914,9 +922,16 @@ async function verifyPaperlessPermissions(form){
 function modalFields(type,preset={}) {
  const today=new Date().toISOString().slice(0,10),ym=`${year}-01-01`,ye=`${year}-12-31`;
  switch(type){
+ case 'household_change':{
+   const h=db.households.find(x=>String(x.id)===String(preset.household_id));
+   return field('household_id','Haushalt','select',{options:hhOpts(),value:preset.household_id||''})+field('valid_from','Gültig ab','date',{value:today,help:'Erster Tag mit den neuen Werten, z. B. Einzugstag.'})+
+   field('occupants','Personen ab diesem Tag','number',{min:0,step:1,value:h?.occupants??1,help:'0 bei Leerstand.'})+field('area_m2','Wohnfläche ab diesem Tag (m²)','number',{step:0.01,value:h?.area_m2??''})+
+   field('note','Bemerkung','textarea',{required:false,wide:true,help:'Zum Beispiel „Einzug Familie Müller“.'});}
  case 'household':return field('name','Bezeichnung / Familie')+field('area_m2','Wohnfläche (m²)','number',{step:0.01})+field('occupants','Personenanzahl','number',{min:0,step:1,value:1})+field('active','Status','select',{options:[{value:'1',label:'Aktiv'},{value:'0',label:'Inaktiv'}],empty:false,value:'1'});
  case 'meter':return field('code','Zählernummer')+field('name','Bezeichnung')+field('kind','Energie- / Kostenart','select',{options:KindsOptions})+field('unit','Einheit','select',{options:choices(['kWh','m³','MWh','l','Stück'])})+field('role','Zählertyp','select',{options:[{value:'main',label:'Hauptzähler'},{value:'sub',label:'Unterzähler'}],empty:false,value:'sub'})+field('household_id','Zugeordneter Haushalt','select',{options:hhOpts()})+field('multiplier','Zählerfaktor','number',{value:1,min:0,step:0.001,help:'Normalerweise 1; ggf. Messwandlerfaktor.'})+field('active','Status','select',{options:[{value:'1',label:'Aktiv'},{value:'0',label:'Inaktiv'}],empty:false,value:'1'});
- case 'reading':return field('meter_id','Zähler','select',{options:meterOpts(),value:preset.meter_id||''})+field('date','Ablesedatum','date',{value:today})+field('value','Zählerstand','number',{step:0.001})+field('note','Bemerkung','textarea',{required:false,wide:true});
+ case 'reading':return field('meter_id','Zähler','select',{options:meterOpts(),value:preset.meter_id||''})+field('date','Ablesedatum','date',{value:today})+field('value','Zählerstand','number',{step:0.001})+
+   `<div class="field wide" data-field="swap"><label class="check-line"><input type="checkbox" name="swap" id="fld-swap" value="1"> Zählerwechsel oder Überlauf an diesem Tag</label><div class="help">Neuer Zähler eingebaut oder der Zähler hat wieder bei 0 begonnen. „Zählerstand“ ist dann der Startstand des neuen Zählers.</div></div>`+
+   field('old_final','Endstand alter Zähler','number',{step:0.001,required:false})+field('note','Bemerkung','textarea',{required:false,wide:true});
  case 'tariff':return field('provider','Versorger')+field('kind','Kostenart','select',{options:KindsOptions})+
    field('valid_from','Tarif gültig ab','date',{value:ym})+
    field('unit_price_eur','Arbeitspreis pro kWh bzw. Einheit (€)','number',{step:0.0001,value:preset.kind==='internet'?0:undefined})+
@@ -974,14 +989,17 @@ function openModal(type,preset={},editId=null){
  if(['reading','meter','payment','invoice','standing_order'].includes(type)&&db.households.length===0){notify('Bitte zuerst einen Haushalt anlegen.',true);return;}
  if(type==='reading'&&!db.meters.length){notify('Bitte zuerst einen Zähler anlegen.',true);return;}
  if(type==='provider_installment'&&!db.tariffs.length){notify('Bitte zuerst einen Anbieter-Vertrag anlegen.',true);return;}
- modalType=type;editingID=editId;$('dialogTitle').textContent={household:'Haushalt anlegen',meter:'Zähler anlegen',reading:'Zählerstand erfassen',tariff:'Tarif erfassen',invoice:'Rechnung erfassen',payment:'Abschlag erfassen',standing_order:'Dauerauftrag anlegen / Betrag erhöhen',provider_installment:'Anbieter-Abschlag anlegen / erhöhen'}[type];$('dialogKicker').textContent={household:'Haus',meter:'Zähler',reading:'Zähler',tariff:'Verträge',invoice:'Finanzen',payment:'Finanzen',standing_order:'Finanzen',provider_installment:'Finanzen'}[type]||'Datenverwaltung';$('formFields').className='form-grid';$('formFields').innerHTML=modalFields(type,preset);
+ modalType=type;editingID=editId;$('dialogTitle').textContent={household_change:'Ein- oder Auszug, Flächenänderung',household:'Haushalt anlegen',meter:'Zähler anlegen',reading:'Zählerstand erfassen',tariff:'Tarif erfassen',invoice:'Rechnung erfassen',payment:'Abschlag erfassen',standing_order:'Dauerauftrag anlegen / Betrag erhöhen',provider_installment:'Anbieter-Abschlag anlegen / erhöhen'}[type];$('dialogKicker').textContent={household_change:'Haus',household:'Haus',meter:'Zähler',reading:'Zähler',tariff:'Verträge',invoice:'Finanzen',payment:'Finanzen',standing_order:'Finanzen',provider_installment:'Finanzen'}[type]||'Datenverwaltung';$('formFields').className='form-grid';$('formFields').innerHTML=modalFields(type,preset);
  if(editId){
   $('dialogTitle').textContent='Eintrag bearbeiten';
   const fields=$('entryForm').elements;
   for(const [key,val] of Object.entries(preset)){
     if(fields.namedItem(key)&&val!==null&&val!==undefined)fields.namedItem(key).value=String(val);
   }
-  if(type==='reading')fields.namedItem('value').value=String(preset.value_milli/1000);
+  if(type==='reading'){
+    fields.namedItem('value').value=String(preset.value_milli/1000);
+    if(preset.old_final_milli!=null){fields.namedItem('swap').checked=true;fields.namedItem('old_final').value=String(preset.old_final_milli/1000);}
+  }
   if(type==='invoice'){
     if(preset.invoice_number||preset.note||preset.paperless_document_id||preset.attachment_file)$('invoiceMore').open=true;
     fields.namedItem('amount_eur').value=moneyInput(preset.amount_cents);
@@ -993,6 +1011,13 @@ function openModal(type,preset={},editId=null){
 }
 function updateModalFields(){
  const f=$('entryForm'),category=f.elements.kind?.value;
+ if(modalType==='reading'){
+   const swap=f.elements.swap?.checked;
+   f.querySelector('[data-field="old_final"]')?.classList.toggle('hidden',!swap);
+   if(f.elements.old_final)f.elements.old_final.required=Boolean(swap);
+   const label=f.querySelector('label[for="fld-value"]');
+   if(label)label.textContent=swap?'Startstand neuer Zähler':'Zählerstand';
+ }
  if(modalType==='meter'){
    const main=f.elements.role?.value==='main',h=f.querySelector('[data-field="household_id"]');
    if(h){h.classList.toggle('hidden',main);f.elements.household_id.required=!main;}
@@ -1038,11 +1063,11 @@ async function formSubmit(evt){evt.preventDefault();let data={};const form=$('en
      const buffer=await file.arrayBuffer();const bytes=new Uint8Array(buffer);let binary='';for(let offset=0;offset<bytes.length;offset+=8192)binary+=String.fromCharCode(...bytes.slice(offset,offset+8192));data.attachment={name:file.name,base64:btoa(binary)};
    }
  }
- const route={household:'households',meter:'meters',reading:'readings',tariff:'tariffs',invoice:'invoices',payment:'payments',standing_order:'standing-orders',provider_installment:'provider-installments'}[modalType];
+ const route={household:'households',household_change:'household-changes',meter:'meters',reading:'readings',tariff:'tariffs',invoice:'invoices',payment:'payments',standing_order:'standing-orders',provider_installment:'provider-installments'}[modalType];
  try{await api(`/api/${route}${editingID?'/'+editingID:''}`,{method:editingID?'PATCH':'POST',body:JSON.stringify(data)});$('formDialog').close();notify('Eintrag erfolgreich gespeichert.');await refresh();}catch(e){notify(e.message,true);}
 }
-async function removeEntry(table,id){const name={households:'Haushalt',meters:'Zähler',readings:'Ablesung',tariffs:'Tarif',invoices:'Rechnung',payments:'Zahlung',standing_orders:'Dauerauftrag',provider_installments:'Anbieter-Abschlag'}[table];if(!confirm(['standing_orders','provider_installments'].includes(table)?'Dauerauftrag wirklich entfernen? Dadurch verschwindet der historische Zahlungsplan.':`${name} #${id} wirklich löschen?`))return;
- try{await api(`/api/${table}/${id}`,{method:'DELETE'});notify(`${name} gelöscht.`);await refresh();}catch(e){notify(e.message,true);}}
+async function removeEntry(table,id){const name={household_changes:'Änderung',households:'Haushalt',meters:'Zähler',readings:'Ablesung',tariffs:'Tarif',invoices:'Rechnung',payments:'Zahlung',standing_orders:'Dauerauftrag',provider_installments:'Anbieter-Abschlag'}[table];if(!confirm(['standing_orders','provider_installments'].includes(table)?'Dauerauftrag wirklich entfernen? Dadurch verschwindet der historische Zahlungsplan.':`${name} #${id} wirklich löschen?`))return;
+ try{await api(`/api/${table==='household_changes'?'household-changes':table}/${id}`,{method:'DELETE'});notify(`${name} gelöscht.`);await refresh();}catch(e){notify(e.message,true);}}
 async function runForecast(){if(view!=='forecast')return;
  const price=$('priceGrowth')?.value||3,cons=$('consumptionGrowth')?.value||0,horizon=Number($('forecastHorizon')?.value||5);
  forecastResult=await api(`/api/forecast?year=${year}&price=${encodeURIComponent(price)}&consumption=${encodeURIComponent(cons)}`);
@@ -1168,7 +1193,7 @@ function register(){
    }
    if(target.dataset.settingsArea){menu.destination=target.dataset.settingsArea;go('settings');return;}
    if(target.dataset.nav){go(target.dataset.nav);return;}
-   if(target.dataset.add){openModal(target.dataset.add,{meter_id:target.dataset.meter});return;}
+   if(target.dataset.add){openModal(target.dataset.add,{meter_id:target.dataset.meter,household_id:target.dataset.household});return;}
    if(target.dataset.del){await removeEntry(target.dataset.del,Number(target.dataset.id));return;}
    if(target.dataset.edit){
      const tbl={household:'households',meter:'meters',reading:'readings',tariff:'tariffs',invoice:'invoices',payment:'payments'}[target.dataset.edit];
