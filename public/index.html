@@ -49,6 +49,7 @@
   <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0zM12 9v4M12 17h.01"/></symbol>
   <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12zM12 9a3 3 0 1 1 0 6 3 3 0 0 1 0-6"/></symbol>
   <symbol id="i-clock" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18M12 7v5l3 2"/></symbol>
+  <symbol id="i-update" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 17v4h16v-4"/></symbol>
   <symbol id="i-mail" viewBox="0 0 24 24"><path d="M2 4h20v16H2zM22 6l-10 7L2 6"/></symbol>
 </svg>
 
@@ -89,6 +90,7 @@
         <select id="yearPick" aria-label="Abrechnungsjahr auswählen"></select>
         <button type="button" data-year-step="1" aria-label="Folgejahr"><svg class="symbol" aria-hidden="true"><use href="#i-right"/></svg></button>
       </div>
+      <button type="button" class="update-badge" id="updateBadge" data-settings-area="house" data-focus-update hidden aria-label="Update verfügbar" title="Update verfügbar"><svg class="symbol" aria-hidden="true"><use href="#i-update"/></svg><span>Update</span></button>
       <div class="dd">
         <button type="button" class="tool-btn" data-menu="menuTheme" aria-expanded="false" aria-controls="menuTheme" aria-label="Farbschema" title="Farbschema"><svg class="symbol" aria-hidden="true"><use href="#i-palette"/></svg></button>
         <div class="dd-menu right theme-menu" id="menuTheme" hidden data-theme-controls></div>
