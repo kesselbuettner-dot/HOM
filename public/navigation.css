@@ -2,37 +2,6 @@
 :root {--muted:#576f78;--line:#dce7ea;--bg:#f4f7f8;--accent:#087b78;--accent-dark:#07615f}
 .symbol {width:19px;height:19px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
 :where(button,a,select,input):focus-visible {outline:3px solid #269998;outline-offset:3px}
-.sidebar :focus-visible {outline-color:#80e7d8}
-#content:focus {outline:none}
-#shortcuts,#closeMenu,#navigation button.filtered {display:none}
-.sidebar {width:272px;padding:20px 12px 12px;min-height:0;height:100dvh;background:#102e36}
-.brand {padding:0 10px 18px;font-size:17px;letter-spacing:.11em}
-.brand-mark {flex:none;background:#a2e8d7;color:#103d42}
-.brand-mark .symbol {width:24px;height:24px}
-.brand small {color:#b4ced2;font-size:12px;margin-top:1px;overflow-wrap:anywhere}
-.menu-search {display:flex;align-items:center;gap:9px;padding:0 12px;margin:0 4px 12px;border:1px solid #42616a;border-radius:10px;color:#a8c9cd;background:#1a3b44}
-.menu-search input {width:100%;min-width:0;height:38px;outline:none;border:none;background:none;color:white;color-scheme:dark;font-size:14px}
-.menu-search input::placeholder {color:#b6cdd0}
-.menu-search:focus-within {border-color:#90e7d6}
-#navigation {overflow-y:auto;min-height:0;flex:1;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#466970 transparent;padding-right:2px}
-#navigation button,.logout-button {display:flex;align-items:center;gap:11px;font-size:13px;font-weight:550;min-height:39px;padding:8px 11px;color:#d4e5e7}
-#navigation button:focus-visible {outline-offset:-3px}
-#navigation button.active {background:#205957;color:#fff;box-shadow:inset 3px 0 #83e3ca}
-#navigation button .symbol {color:#9fc6c9}
-#navigation button.active .symbol {color:#a1efdb}
-#navSettings:has(small) {flex-wrap:wrap;row-gap:4px}
-#navSettings small {flex-basis:100%;margin-left:30px;font-size:12px;color:#a1efdb}
-.side-label {font-size:10px;letter-spacing:.13em;text-transform:uppercase;color:#9bbcc1;padding:0 11px;margin:16px 0 6px}
-#menuEmpty {padding:0 10px;color:#c7dce0}
-.logout-form {border-top:1px solid #2c4b54;padding:8px 0 0;margin-top:8px}
-.logout-button {border:none}
-.topbar {height:64px;gap:12px;padding:0 clamp(20px,3vw,42px)}
-.crumb,.crumb strong,#headerHouseTitle,#accountName {min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.crumb {color:var(--muted)}
-.crumb strong {flex-shrink:0}
-.account-chip {max-width:180px;display:flex;align-items:center;gap:6px;border:none;background:none;padding:6px}
-.account-chip:hover {color:var(--accent)}
-.year-label,.stat-meta {color:var(--muted)}
 main {padding:28px clamp(20px,3vw,42px) 48px}
 .page-head {align-items:center;margin-bottom:22px}
 .page-head h1 {margin:5px 0}
@@ -76,21 +45,6 @@ main {padding:28px clamp(20px,3vw,42px) 48px}
 #documentRoutingSettings :is(select,input) {display:block;margin-top:6px;font-size:14px;font-weight:400}
 #documentRoutingSettings h3 {margin:10px 0 0}
 #documentRoutingSettings p {margin:0}
-@media (min-width:901px) and (max-height:820px) {
-  .sidebar {padding-top:12px}
-  .brand {padding-bottom:10px}
-  #navigation button {min-height:32px;padding-block:5px}
-  .menu-search {margin-bottom:6px}
-  .logout-form {margin-top:5px;padding-top:5px}
-  .side-label {margin:11px 0 4px}
-}
-@media (max-width:1150px) {
-
-  .year-label {font-size:0;gap:0}
-  .year-label select {font-size:14px}
-  .top-right {gap:10px}
-  .account-chip {max-width:120px}
-}
 @media screen and (max-width:740px), screen and (min-width:901px) and (max-width:1080px) {
   :is(.post-inbox,.post-job-card) .data-table {display:block;min-width:0;white-space:normal}
   :is(.post-inbox,.post-job-card) thead {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
@@ -100,25 +54,6 @@ main {padding:28px clamp(20px,3vw,42px) 48px}
   :is(.post-inbox,.post-job-card) td:first-child,.post-inbox td:is(:last-child,:nth-child(2)) {grid-column:1/-1}
   :is(.post-inbox,.post-job-card) td[data-title]:not(:first-child)::before {content:attr(data-title);display:block;font-size:11px;color:var(--muted);margin-bottom:4px}
   .post-inbox td .btn {width:100%;min-height:42px}
-}
-@media screen and (max-width:900px) {
-  .sidebar {position:fixed;inset:0 auto 0 0;width:min(330px,90vw);z-index:22;transform:translateX(-104%);box-shadow:none;padding-bottom:max(12px,env(safe-area-inset-bottom));transition:none}
-  .sidebar.open {transform:none}
-  .menu-open {overflow:hidden}
-  #menuShade {position:fixed;inset:0;background:#071e2a80;z-index:21}
-  #navigation button {min-height:44px;font-size:14px}
-  #closeMenu,.mobile-menu {display:grid;place-items:center;min-width:42px;height:42px;border:0;border-radius:9px;background:var(--bg);color:var(--ink)}
-  #closeMenu {margin-left:auto;background:#254b55;color:white}
-  .menu-search input {font-size:16px;height:42px}
-  .topbar {padding:0 14px;gap:10px}
-  .crumb {flex:1;font-size:14px}
-  .crumb strong {flex-shrink:1}
-  #shortcuts {display:flex;position:fixed;bottom:0;left:0;right:0;z-index:7;border-top:1px solid var(--line);background:#fff;box-shadow:0 -4px 16px #18313908;padding:4px 3px calc(5px + env(safe-area-inset-bottom))}
-  #shortcuts button:not([hidden]) {display:flex;flex:1;min-width:0;flex-direction:column;align-items:center;gap:5px;background:none;border:0;border-radius:10px;padding:7px 0;color:#526b74;font-size:clamp(9px,2.7vw,12px);font-weight:600}
-  #shortcuts button:is([aria-current],.active):not([hidden]) {color:var(--accent-dark);background:var(--soft)}
-  .main-area {padding-bottom:calc(68px + env(safe-area-inset-bottom))}
-  #toast {bottom:calc(80px + env(safe-area-inset-bottom));max-width:calc(100vw - 32px);right:16px}
-  html {scroll-padding-bottom:85px}
 }
 @media (max-width:740px) {
   main {padding:18px 14px 24px}
@@ -143,11 +78,6 @@ main {padding:28px clamp(20px,3vw,42px) 48px}
   .post-fields dd {margin-bottom:6px}
   .post-job-card {padding:15px}
 }
-@media (max-height:460px) {
-  .sidebar {overflow:auto}
-  #navigation {flex:none;overflow:visible}
-}
-@media (prefers-reduced-motion:reduce) {.sidebar {transition:none}}
 
 .smart-box {margin-bottom:16px;min-width:0;overflow-wrap:anywhere}
 .smart-box p {margin:8px 0 12px}

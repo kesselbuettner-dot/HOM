@@ -279,12 +279,52 @@ test('Übersicht ordnet Status, Hauptzahl, Diagramme und Rechnungen und färbt K
  const ctx=pageRender();
  const html=vm.runInContext(`account={role:'admin'};report.kinds={gas:8000,strom:7000};
    db.invoices=[{id:1,provider:'Gaswerk',kind:'gas',period_start:'2026-01-01',period_end:'2026-12-31',amount_cents:8000}];dashboard()`,ctx);
- const order=['id="homSystem"','stat-main','data-slot="month"','Kosten nach Kategorie','Kosten je Haushalt','Aktuelle Rechnungen','data-slot="activity"'].map(x=>html.indexOf(x));
+ const order=['stat-main','id="homInbox"','id="homSystem"','data-slot="month"','Kosten nach Kategorie','data-slot="activity"','Kosten je Haushalt','Aktuelle Rechnungen'].map(x=>html.indexOf(x));
  assert.ok(order.every(i=>i>=0),'alle Bereiche vorhanden');
  assert.deepEqual([...order].sort((a,b)=>a-b),order,'Reihenfolge');
  assert.match(html,/background:var\(--kind-gas\)/);
  assert.match(html,/<span class="pill kind-gas">Gas<\/span>/);
  assert.equal(vm.runInContext("kindBadge('<x>')",ctx),'<span class="pill kind-sonstiges">&lt;x&gt;</span>');
+});
+test('Navigation oben: keine Sidebar, Posteingang mit Unterbereichen, Themes vor allen anderen Skripten',()=>{
+ const html=fs.readFileSync(path.join(__dirname,'..','public','index.html'),'utf8');
+ assert.doesNotMatch(html,/class="sidebar"/);
+ const scripts=[...html.matchAll(/<script src="\/(.*?)"( defer)?>/g)];
+ assert.equal(scripts[0][1],'theme.js');
+ assert.equal(scripts[0][2],undefined,'theme.js läuft vor dem ersten Zeichnen');
+ // IDs, die app.js und post-ui.js setzen, gibt es genau einmal.
+ for(const id of ['navPost','navPostCount','navMyTasks','navSettings','navUsers','navKi','navDocumentCleanup','shortPost','shortTasks','crumbLabel','headerHouseTitle','brandHouseTitle','accountName','yearPick','moreMenu'])
+   assert.equal(html.split('id="'+id+'"').length,2,id);
+ assert.match(html,/id="subnav"[^>]*>[\s\S]*data-nav="ki"[\s\S]*data-nav="documentCleanup"/);
+ for(const type of ['invoice','reading','payment'])assert.match(html,new RegExp('data-add="'+type+'"'));
+});
+test('Posteingang-Karte verlinkt Filter und zeigt die Zahlen aus dem Systemstatus',()=>{
+ const ctx=pageRender();
+ const html=vm.runInContext("account={role:'admin'};dashboard()",ctx);
+ assert.match(html,/id="homInbox"/);
+ assert.match(html,/class="dash-top"/);
+ assert.doesNotMatch(vm.runInContext("account={role:'user'};dashboard()",ctx),/homInbox/,'Mitglieder sehen keinen Posteingang');
+ const card={querySelector:()=>card.status,status:{outerHTML:''}};
+ vm.runInContext('inboxRows',ctx)(card,{docs:{counts:{manual:2,failed:1,queued:22}},mail:{ready:true,mode:'quarantine',remaining:38}},3);
+ const rows=card.status.outerHTML;
+ for(const [filter,count] of [['actionable',3],['review',2],['technical',1]])
+   assert.match(rows,new RegExp('data-post-filter="'+filter+'"[\\s\\S]*?class="n">'+count+'<'));
+ assert.match(rows,/data-nav="ki"[\s\S]*?class="n">22</);
+ assert.match(rows,/data-settings-area="mail"[\s\S]*?class="n">38</);
+});
+test('Übersicht zeigt den laufenden KI-Auftrag kompakt mit Fortschritt',()=>{
+ const ctx=pageRender();
+ ctx.document.addEventListener=()=>{};
+ vm.runInContext(fs.readFileSync(path.join(__dirname,'..','public','post-ui.js'),'utf8'),ctx);
+ const html=vm.runInContext(`postActivityCompact({enabled:true,configured:true,approved:true,garlic_ready:true,model:'Qwen',
+   activity:{waiting:2},preview:[{kind:'document',status:'running',title:'Jahresrechnung <S>',section:{number:4,total:6},duration_ms:54000,generation_tokens_per_second:8.7}]})`,ctx);
+ assert.match(html,/Jahresrechnung &lt;S&gt;/);
+ assert.match(html,/Abschnitt 4 von 6/);
+ assert.match(html,/aria-valuenow="50"/);
+ assert.match(html,/54 s/);
+ assert.match(html,/8,7 Token\/s/);
+ assert.match(html,/Danach: 2 weitere Aufträge/);
+ assert.match(vm.runInContext('postActivityCompact({enabled:true,configured:true,approved:true,garlic_ready:true,preview:[]})',ctx),/Gerade läuft kein KI-Auftrag/);
 });
 test('Rechnungsdialog zeigt Pflichtangaben zuerst und klappt optionale Angaben ein',()=>{
  const ctx=pageRender();

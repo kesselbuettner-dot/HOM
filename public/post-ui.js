@@ -38,7 +38,7 @@ function updatePostBadge(count){
   const badge=$('navPostCount');
   badge.hidden=!count;
   badge.textContent=count?number(count):'';
-  $('navPost').setAttribute('aria-label',count?'Dokumente & Aufgaben · '+number(count)+' zu bearbeiten':'Dokumente & Aufgaben');
+  $('navPost').setAttribute('aria-label',count?'Posteingang · '+number(count)+' zu bearbeiten':'Posteingang');
 }
 async function refreshPostBadge(){
   clearTimeout(postBadgeTimer);
@@ -182,10 +182,35 @@ async function pollKiQueue(target){
   }
   if(target.isConnected) postPoll=setTimeout(()=>pollKiQueue(target),5000);
 }
+// Overview: only the running job as a progress bar; rates and the full table stay in the queue view.
+function postActivityCompact(state){
+  const jobs=state.preview||[];
+  const job=jobs.find(item=>item.status==='running')||(state.activity?.active?{...state.activity.active,status:'running'}:null);
+  const waiting=Number(state.activity?.waiting??jobs.filter(item=>item.status==='waiting').length);
+  let body='<p class="muted tiny">Gerade läuft kein KI-Auftrag.</p>';
+  if (job) {
+    const section=job.section;
+    const percent=section?Math.floor(100*(section.number-1)/section.total):null;
+    const elapsed=job.duration_ms??(job.started_at?Date.now()-job.started_at:null);
+    const seconds=elapsed===null?null:Math.max(0,Math.floor(elapsed/1000));
+    const runtime=seconds===null?null:seconds<60?seconds+' s':Math.floor(seconds/60)+' min '+seconds%60+' s';
+    const rate=job.generation_tokens_per_second??job.request_tokens_per_second??job.tokens_per_second;
+    body='<div class="ki-job"><span class="ic tone-info"><svg class="symbol" aria-hidden="true"><use href="#i-ki"/></svg></span>'+
+      '<div class="t"><b>'+E(job.title||postJobLabel(job.kind))+'</b><small>'+
+      E((job.kind==='document'?postTypes[job.type]||'Dokumenttyp offen':'Gmail')+(section?' · Abschnitt '+Number(section.number)+' von '+Number(section.total):''))+
+      '</small></div></div>'+
+      (percent===null?'':'<div class="ki-bar" role="progressbar" aria-valuenow="'+percent+'" aria-valuemin="0" aria-valuemax="100"><i style="width:'+percent+'%"></i></div>')+
+      '<div class="ki-meta">'+(percent===null?'':'<span>'+percent+' %</span>')+(runtime?'<span>'+runtime+'</span>':'')+
+      (rate==null?'':'<span>'+E(number(rate))+' Token/s</span>')+'</div>';
+  }
+  return '<section class="card ki-mini"><div class="card-head"><div><h2>KI-Verarbeitung</h2><p>'+E(state.model||'KI')+' · '+E(postStatusText(state))+'</p></div>'+
+    '<button type="button" class="btn secondary small" data-nav="ki">Warteschlange →</button></div>'+body+
+    (waiting?'<p class="ki-next">Danach: '+number(waiting)+' weitere'+(waiting===1?'r Auftrag':' Aufträge')+'</p>':'')+'</section>';
+}
 async function pollDashboardActivity(target){
   try {
     const state=await api('/api/post/status');
-    if (target.isConnected) target.innerHTML=postActivityCard(state);
+    if (target.isConnected) target.innerHTML=postActivityCompact(state);
   } catch {
     if (target.isConnected) target.textContent='KI-Status zurzeit nicht abrufbar.';
   }

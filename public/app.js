@@ -83,18 +83,47 @@ function balanceView(cents){
     cents>0?{label:'Nachzahlung',value:currency(cents),detail:'Noch auszugleichen',tone:'due'}:
     {label:'Guthaben',value:currency(-cents),detail:'Mehr gezahlt als verbraucht',tone:'credit'};
 }
+// Main figure: the balance with how much of the cost the advance payments cover.
+function heroStat(){
+  const m=report.totals,b=balanceView(m.balance_cents);
+  const cover=m.cost_cents>0?Math.min(100,Math.round(m.paid_cents/m.cost_cents*1000)/10):null;
+  return '<button class="card stat stat-main" data-nav="report"><span class="stat-label">'+E(b.label)+' '+year+' <span class="hero-pill">'+E(b.detail)+'</span></span>'+
+    '<span class="stat-value">'+b.value+'</span>'+
+    (cover===null?'':'<span class="hero-meter"><span class="track"><i style="width:'+cover+'%"></i></span>'+
+      '<span class="legend"><span><b>'+number(cover)+' %</b> der Kosten durch Abschläge gedeckt</span><span>Jahresabrechnung →</span></span></span>')+
+    '<span class="hero-kpis"><span>Kosten<b>'+currency(m.cost_cents)+'</b></span><span>Abschläge<b>'+currency(m.paid_cents)+'</b></span>'+
+    '<span>Ø pro Monat<b>'+currency(Math.round(m.cost_cents/12))+'</b></span></span></button>';
+}
 function topStats(){
   const m=report.totals;
   const stats=[
-    [balanceView(m.balance_cents).label+' '+year,balanceView(m.balance_cents).value,'report',balanceView(m.balance_cents).detail+' · zur Jahresabrechnung'],
     ['Abgerechnete Kosten',currency(m.cost_cents),'invoices','Rechnungen im Jahr '+year],
     ['Erhaltene Abschläge',currency(m.paid_cents),'payments','Gebuchte Zahlungen'],
     ['Haushalte',String(db.households.filter(h=>h.active).length),'households','Aktive Wohneinheiten']
   ];
-  return '<div class="stat-grid">'+stats.map(([label,value,dest,detail])=>
-    '<button class="card stat'+(dest==='report'?' stat-main':'')+'" data-nav="'+dest+'"><span class="stat-label">'+label+'</span>'+
+  return '<div class="stat-grid tiles">'+stats.map(([label,value,dest,detail])=>
+    '<button class="card stat" data-nav="'+dest+'"><span class="stat-label">'+label+'</span>'+
     '<span class="stat-value">'+value+'</span><span class="stat-meta">'+detail+
     '<svg class="symbol" aria-hidden="true"><use href="#i-'+dest+'"/></svg></span></button>').join('')+'</div>';
+}
+// Inbox summary for administrators; filled by loadSystemStatus() from the same status request.
+function inboxCard(){
+  return '<section class="card inbox-card" id="homInbox"><div class="card-head"><div><h2>Posteingang</h2><p>Was eine Entscheidung braucht</p></div>'+
+    '<button class="btn secondary small" data-nav="post">Öffnen →</button></div><div role="status" class="muted tiny">Wird geladen …</div></section>';
+}
+function inboxRows(card,{docs,mail},actionable){
+  const c=docs.counts||{};
+  const rows=[
+    ['Zu bearbeiten',actionable,'Vorschläge, Zahlungen und Aufgaben','i-eye','warn','data-post-filter="actionable"'],
+    ['Manuell prüfen',c.manual||0,'Die KI war sich unsicher','i-alert','warn','data-post-filter="review"'],
+    ['Fehlgeschlagen',c.failed||0,'Technisch nicht geprüft','i-alert','bad','data-post-filter="technical"'],
+    ['Wartet auf die KI',c.queued||0,docs.running?'Abgleich läuft':'In der Warteschlange','i-clock','info','data-nav="ki"']
+  ];
+  if(mail.ready&&mail.mode!=='off'&&mail.remaining!=null)
+    rows.push(['Gmail',mail.remaining,'Mails noch nicht geprüft','i-mail','neutral','data-settings-area="mail"']);
+  card.querySelector('[role=status]').outerHTML='<ul class="inbox-list">'+rows.map(([title,count,detail,icon,tone,action])=>
+    '<li class="'+(count?'':'zero')+'"><button type="button" '+action+'><span class="ic '+(count?'tone-'+tone:'tone-neutral')+'"><svg class="symbol" aria-hidden="true"><use href="#'+icon+'"/></svg></span>'+
+    '<span class="t"><b>'+E(title)+'</b><small>'+E(detail)+'</small></span><span class="n">'+number(count)+'</span></button></li>').join('')+'</ul>';
 }
 function dateDiffDays(a,b){
  return Math.round((Date.parse(a+'T00:00:00Z')-Date.parse(b+'T00:00:00Z'))/86400000);
@@ -124,8 +153,11 @@ async function loadSystemStatus(panel){
   button.disabled=true;
   button.onclick=()=>loadSystemStatus(panel);
   try{
-    const {paperless,garlic,docs,mail}=await api('/api/system-status');
+    const [status,actionable]=await Promise.all([api('/api/system-status'),api('/api/post/actionable-count').then(r=>r.count).catch(()=>0)]);
+    const {paperless,garlic,docs,mail}=status;
     if(!panel.isConnected)return;
+    const inbox=$('homInbox');
+    if(inbox?.querySelector('[role=status]'))inboxRows(inbox,status,actionable);
     const c=docs.counts;
     const mode=item=>item.running?'läuft':item.automatic?'Automatik an':'pausiert';
     const stamp=value=>value?' · zuletzt '+new Date(value).toLocaleString('de-DE'):'';
@@ -153,9 +185,10 @@ function dashboard(){
   const max=Math.max(...costs.map(x=>x[1]),1);
   const overdue=report.warnings.length;
   const noHouse=db.households.length===0;
-  return page('Alles im Blick','Verbräuche, Kosten und die Verteilung auf Eure Haushalte.',(isAdmin()?'<button class="btn secondary" data-nav="post">Dokumente & Aufgaben</button>':'')+addButton('reading','Zählerstand eintragen')+addButton('invoice','Rechnung erfassen'))+
+  return page('Alles im Blick','Verbräuche, Kosten und die Verteilung auf Eure Haushalte.','<button class="btn secondary" data-nav="report"><svg class="symbol" aria-hidden="true"><use href="#i-report"/></svg>Jahresabrechnung '+year+'</button>')+
   (noHouse?`<div class="notice info"><b>Willkommen!</b> Legt zunächst Eure Haushalte an oder ladet fiktive Beispieldaten, um die Anwendung zu erkunden. <button class="btn secondary small" data-demo>Beispieldaten laden</button></div>`:'')+
   (overdue?`<div class="notice error">⚠ <b>Abrechnung unvollständig:</b> ${E(report.warnings[0])} <button class="btn secondary small" data-nav="report">Details ansehen</button></div>`:'')+
+  '<div class="dash-top'+(isAdmin()?'':' solo')+'">'+heroStat()+(isAdmin()?inboxCard():'')+'</div>'+
   (isAdmin()?'<section class="status-strip" id="homSystem" aria-label="Systemstatus"><div role="status">Status wird geladen …</div><button class="btn secondary small" type="button">Aktualisieren</button></section>':'')+
   topStats()+'<div data-slot="month"></div><div data-slot="today"></div>'+remindersCard()+
   `<div class="dashboard-grid"><section class="card">
@@ -164,10 +197,9 @@ function dashboard(){
     `<div><div class="split-line"><span><i class="kind-dot" style="background:${kindColor(kind)}"></i>${E(kinds[kind]||kind)}</span><b>${currency(c)}</b></div>
       <div class="meter-track"><span style="width:${Math.max(0,Math.round(c/max*100))}%;background:${kindColor(kind)}"></span></div></div>`).join('')}</div>`:
     empty('▤','Noch keine Kosten','Erfasst Rechnungen, um die Auswertung zu starten.')}</section>
-  <div class="stack"><section class="card"><div class="card-head"><div><h2>Kosten je Haushalt</h2><p>Abrechnungsjahr ${year}</p></div><button class="btn secondary small" data-nav="report">Jahresabrechnung →</button></div>${report.households.length?`<div class="meter-stack">${report.households.map(h=>`<div><div class="split-line"><span class="name">${E(h.name)}</span><span class="value">${currency(h.cost_cents)}</span></div><div class="meter-track" style="margin-top:10px"><span style="width:${report.totals.cost_cents?Math.max(1,Math.round(h.cost_cents/report.totals.cost_cents*100)):0}%"></span></div></div>`).join('')}</div><div class="mini-stat"><span class="muted">Gesamtkosten</span><b>${currency(report.totals.cost_cents)}</b></div>`:empty('⌂','Keine Haushalte','Legt zunächst Wohneinheiten an.')}</section>
+  <div class="stack"><div data-slot="activity"></div><section class="card"><div class="card-head"><div><h2>Kosten je Haushalt</h2><p>Abrechnungsjahr ${year}</p></div><button class="btn secondary small" data-nav="report">Jahresabrechnung →</button></div>${report.households.length?`<div class="meter-stack">${report.households.map(h=>`<div><div class="split-line"><span class="name">${E(h.name)}</span><span class="value">${currency(h.cost_cents)}</span></div><div class="meter-track" style="margin-top:10px"><span style="width:${report.totals.cost_cents?Math.max(1,Math.round(h.cost_cents/report.totals.cost_cents*100)):0}%"></span></div></div>`).join('')}</div><div class="mini-stat"><span class="muted">Gesamtkosten</span><b>${currency(report.totals.cost_cents)}</b></div>`:empty('⌂','Keine Haushalte','Legt zunächst Wohneinheiten an.')}</section>
   ${noHouse||!db.meters.length||!db.invoices.length?`<section class="card"><div class="card-head"><h2>In drei Schritten starten</h2></div><div class="legend-list"><div>① <b>Haushalte</b> mit Fläche und Personen anlegen</div><div>② <b>Zähler</b> und Ablesewerte erfassen</div><div>③ <b>Rechnungen</b> samt Umlageschlüssel hinterlegen</div></div><p class="report-footnote">Danach erzeugt die Jahresabrechnung automatisch Kostenanteile, Nachzahlungen und Guthaben.</p></section>`:''}</div></div>
-  <section class="card dashboard-wide"><div class="card-head"><div><h2>Aktuelle Rechnungen</h2><p>Die letzten erfassten Belege</p></div><button class="btn secondary small" data-nav="invoices">Alle anzeigen</button></div>${table(['Lieferant','Kategorie','Zeitraum','Betrag'],db.invoices.slice(0,5).map(i=>tr([`<b>${E(i.provider)}</b>`,kindBadge(i.kind),`${dateDE(i.period_start)} – ${dateDE(i.period_end)}`,`<b>${currency(i.amount_cents)}</b>`])),empty('▤','Keine Rechnungen','Erfasst Eure erste Rechnung.'))}</section>
-  <div data-slot="activity"></div>`;
+  <section class="card dashboard-wide"><div class="card-head"><div><h2>Aktuelle Rechnungen</h2><p>Die letzten erfassten Belege</p></div><button class="btn secondary small" data-nav="invoices">Alle anzeigen</button></div>${table(['Lieferant','Kategorie','Zeitraum','Betrag'],db.invoices.slice(0,5).map(i=>tr([`<b>${E(i.provider)}</b>`,kindBadge(i.kind),`${dateDE(i.period_start)} – ${dateDE(i.period_end)}`,`<b>${currency(i.amount_cents)}</b>`])),empty('▤','Keine Rechnungen','Erfasst Eure erste Rechnung.'))}</section>`;
 }
 function households(){return page('Haushalte','Wohneinheiten, Wohnfläche und Personenzahl verwalten.',addButton('household','Haushalt anlegen'))+`<section class="card">${table(['Haushalt','Wohnfläche','Personen','Status','Aktion'],db.households.map(h=>tr([`<strong>${E(h.name)}</strong>`,`${number(h.area_m2)} m²`,number(h.occupants),badge(h.active?'Aktiv':'Inaktiv',h.active?'':'neutral'),`<div class="table-actions">${editBtn('household',h.id)}${delBtn('households',h.id)}</div>`])),empty('⌂','Noch keine Haushalte','Für die Kostenverteilung zunächst Haushalte anlegen.',addButton('household','Haushalt anlegen')))}</section><div class="notice info" style="margin-top:18px">Wohnflächen und Personen werden in dieser Version als aktuelle Werte verwendet. Bei Bewohnerwechsel oder veränderten Flächen bitte getrennte Abrechnungszeiträume prüfen.</div>`;}
 function meters(){
@@ -1022,7 +1054,7 @@ async function runForecast(){if(view!=='forecast')return;
  const last=horizon-1,lastYear=scenarios[0].years[last].year;
  $('forecastChart').innerHTML=base===0?empty('⌁','Noch keine Basisdaten','Erfasst zuerst Rechnungen für das gewählte Jahr.'):
    `<div class="forecast-bars">${bar(year+' (Ist)',base,true)}${scenarios[1].years.slice(0,horizon).map(d=>bar(String(d.year),d.total_cents)).join('')}</div>`+
-   `<p class="chart-caption">Grau: abgerechnete Kosten ${year} · Petrol: Basis-Szenario</p>`+
+   `<p class="chart-caption">Grau: abgerechnete Kosten ${year} · Farbig: Basis-Szenario</p>`+
    `<h3 class="forecast-subhead">Im Jahr ${lastYear}</h3><div class="legend-list">${scenarios.map(s=>`<div class="split-line"><span>${E(s.name)}</span><strong>${currency(s.years[last].total_cents)}</strong></div>`).join('')}</div>`;
  const basis=scenarios.find(s=>s.name==='Basis');
  const byHouse=table(['Haushalt','Basisjahr',...basis.years.slice(0,horizon).map(y=>String(y.year))],report.households.map(h=>tr([`<strong>${E(h.name)}</strong>`,currency(h.cost_cents),...basis.years.slice(0,horizon).map(y=>currency(y.households.find(x=>x.id===h.id)?.cost_cents||0))])));
@@ -1130,6 +1162,11 @@ function register(){
    }
    if(target.dataset.userEdit){editUser(Number(target.dataset.userEdit));return;}
    if(target.dataset.userNew!==undefined){newUserForm();return;}
+   if(target.dataset.postFilter){
+     postBatch=null;postAiReturn=false;postMode='overview';postFilter=target.dataset.postFilter;postPage=1;
+     go('post');return;
+   }
+   if(target.dataset.settingsArea){menu.destination=target.dataset.settingsArea;go('settings');return;}
    if(target.dataset.nav){go(target.dataset.nav);return;}
    if(target.dataset.add){openModal(target.dataset.add,{meter_id:target.dataset.meter});return;}
    if(target.dataset.del){await removeEntry(target.dataset.del,Number(target.dataset.id));return;}
