@@ -24,9 +24,9 @@ const postEvents={
   failed:'Technisch ungeprüft',task_upsert:'Aufgabe angelegt oder aktualisiert',access_removed:'Archivfreigabe entzogen',
   mail_send:'E-Mail-Versand',unchanged:'Analyse weiterhin gültig',manual_retry:'Erneute Prüfung angefordert',manual_approved:'Prüfung manuell bestätigt',
   payment_confirmed:'Zahlung manuell bestätigt',payment_edited:'Zahlungsdaten erfasst',task_created:'Aufgabe angelegt',task_edited:'Aufgabe bearbeitet',
-  marked_irrelevant:'Als nicht relevant markiert',learned_irrelevant:'Automatisch als nicht relevant erkannt',marked_relevant:'Wieder als relevant markiert'
+  marked_irrelevant:'Als nicht relevant markiert',paperless_trashed:'In den Paperless-Papierkorb verschoben',paperless_restored:'Aus dem Paperless-Papierkorb zurückgeholt',paperless_trash_skipped:'Bleibt in Paperless',learned_irrelevant:'Automatisch als nicht relevant erkannt',marked_relevant:'Wieder als relevant markiert'
 };
-const postIrrelevant={foreign:'Nicht für dieses Haus',info:'Nur Information oder AGB'};
+const postIrrelevant={foreign:'Nicht für dieses Haus',info:'Nur Information oder AGB',content:'Kein wichtiger Inhalt (KI)'};
 const postKinds={pay:'Zahlung',repair:'Reparaturanfrage',cancel:'Kündigung',review:'Bescheidprüfung',reply:'Rückfrage oder Antwort',monitor:'Wiedervorlage',submit:'Unterlagen',other:'Sonstige Aufgabe'};
 let postFilter='actionable',postPage=1,postId=null,postMode='overview',postRequest=0,postPoll=null;
 
@@ -264,7 +264,7 @@ function postOverview(model){
       (task.due?' <span class="muted tiny">'+postDue(task.due,today)+'</span>':'')+'</div>').join(''):
       item.analysis?.proposals?.length?'<strong>Vorschlag offen:</strong> '+E(postProposalNames(item.analysis.proposals)):
       item.review==='passed'&&!item.tasks.length?'Kein Handlungsbedarf':'–';
-    const marked=item.irrelevant?'<div>'+badge('Nicht relevant · '+(postIrrelevant[item.irrelevant]||''),'neutral')+'</div>':'';
+    const marked=item.irrelevant?'<div>'+badge('Nicht relevant · '+(postIrrelevant[item.irrelevant]||'')+(item.trash==='trashed'?' · Papierkorb':''),'neutral')+'</div>':'';
     return tr([
       '<strong>'+E(item.title)+'</strong><div class="muted tiny">'+E(postTypes[item.analysis?.type]||'')+'</div>',
       badge(postReview[item.review],['manual','failed'].includes(item.review)?'warn':'neutral'),
@@ -432,6 +432,7 @@ function postBatchControls(changeable,alreadyPassed){
     (changeable&&!postBatch.human?postButton(confirmLabel,'approve',alreadyPassed?'passed':'','primary'):'')+'</div></div>';
 }
 function postPreview(doc){
+  if(doc.trashed)return '<section class="card post-preview"><h2>Dokumentvorschau</h2><p class="muted">Das Dokument liegt im Paperless-Papierkorb. Mit „Doch relevant“ holst du es zurück, dann ist die Vorschau wieder da.</p></section>';
   const url='/api/post/documents/'+doc.id+'/preview';
   return '<section class="card post-preview"><div class="post-preview-heading"><h2>Dokumentvorschau</h2>'+
     '<a class="inline-link" href="'+url+'" target="_blank" rel="noopener noreferrer">PDF in neuem Tab</a></div>'+
@@ -535,12 +536,20 @@ function postDetail(doc){
 }
 function postRelevanceCard(doc){
   const marked=doc.irrelevant;
+  const paperlessText=!doc.trash_enabled?'In Paperless bleibt es unverändert.':
+    marked?.trash==='trashed'?'Es liegt seit '+postTime(marked.trash_at)+' im Paperless-Papierkorb. „Doch relevant“ holt es zurück.':
+    marked?.trash==='kept'?'Es bleibt in Paperless: '+(marked.trash_note||''):
+    marked?.trash==='pending'?'Es wird beim nächsten Lauf in den Paperless-Papierkorb verschoben'+(marked.trash_note?' (zuletzt: '+marked.trash_note+')':'')+'.':
+    'In Paperless bleibt es unverändert.';
+  const who=marked?(marked.actor==='KI-Bewertung'?'Von der KI als unwichtig eingestuft'+(doc.relevance?.reason?': '+doc.relevance.reason:''):
+    marked.learned?'Automatisch erkannt aus deinen früheren Entscheidungen':'Markiert von '+marked.actor):'';
   if(marked)return '<section class="card"><h2>Nicht relevant</h2><p><strong>'+E(marked.label)+'</strong></p><p class="muted">'+
-    E((marked.learned?'Automatisch erkannt aus deinen früheren Entscheidungen':'Markiert von '+marked.actor)+' · '+postTime(marked.at))+
-    '. Das Dokument erscheint in keiner Arbeitsliste, die KI prüft es nicht und es entstehen keine Aufgaben oder Buchungen. In Paperless bleibt es unverändert.</p>'+
-    '<div class="post-actions">'+postButton('Doch relevant','relevant')+'</div></section>';
+    E(who+' · '+postTime(marked.at))+
+    '. Das Dokument erscheint in keiner Arbeitsliste, die KI prüft es nicht und es entstehen keine Aufgaben oder Buchungen. '+E(paperlessText)+'</p>'+
+    '<div class="post-actions">'+postButton(marked.trash==='trashed'?'Doch relevant, zurückholen':'Doch relevant','relevant')+'</div></section>';
   return '<details class="card post-details"><summary><strong>Betrifft dieses Dokument das Haus nicht?</strong></summary>'+
-    '<p class="muted">Das Dokument wird aus allen Arbeitslisten genommen, offene Aufgaben werden geschlossen. In Paperless wird nichts gelöscht. '+
+    '<p class="muted">Das Dokument wird aus allen Arbeitslisten genommen, offene Aufgaben werden geschlossen. '+
+    (doc.trash_enabled?'In Paperless kommt es in den Papierkorb und lässt sich von dort zurückholen, nie endgültig gelöscht. ':'In Paperless wird nichts gelöscht. ')+
     'Nach drei gleichen Entscheidungen zu Absender und Dokumentart ordnet HOM solche Dokumente selbst ein.</p>'+
     '<div class="post-actions">'+postButton('Nicht für dieses Haus','irrelevant','foreign')+postButton('Nur Information oder AGB','irrelevant','info')+'</div></details>';
 }

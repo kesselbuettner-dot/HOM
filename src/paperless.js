@@ -371,6 +371,17 @@ function createClient(config=process.env,send=globalThis.fetch){
       return {moved,unconfirmed:null,not_attempted:0};
     }finally{trashInProgress=false;}
   }
+  // Nicht relevante Dokumente: gleicher Schreibzugriff wie bei Duplikaten. Mit HOM_PAPERLESS_IRRELEVANT_TRASH=0 abschaltbar.
+  const irrelevantTrashEnabled=duplicateTrashEnabled&&config.HOM_PAPERLESS_IRRELEVANT_TRASH!=='0';
+  async function trashDocument(id){
+    if(!irrelevantTrashEnabled)throw error('Papierkorb-Freigabe ist auf dem Server nicht eingerichtet.',403);
+    const response=await request('/api/documents/'+positiveId(id)+'/',undefined,undefined,'DELETE');
+    if(response.status!==204)throw error('Paperless hat die Verschiebung in den Papierkorb nicht bestätigt.',502);
+  }
+  async function restoreDocument(id){
+    if(!irrelevantTrashEnabled)throw error('Papierkorb-Freigabe ist auf dem Server nicht eingerichtet.',403);
+    await request('/api/trash/',undefined,{documents:[positiveId(id)],action:'restore'},'POST');
+  }
   const protectedTag=id=>[...release,...categories,...workflowTag,...invoiceTags].includes(id);
   async function autoTrashDuplicates(hasHomLink,mayContinue,onMoved=()=>{},onProgress=()=>{},merge={ids:[],users:[]}){
     const mergeable=new Set(merge.ids.filter(id=>!protectedTag(id)));
@@ -523,6 +534,6 @@ function createClient(config=process.env,send=globalThis.fetch){
       return {...doc,metadata_error:true,naming_note:'Paperless konnte die Titeländerung nicht bestätigen ('+err.message+')'};
     }
   }
-  return {expenseAllowed:allowed,protectedTag,status,fingerprint,search,document,preview,privateProbe,workflowScope,workflowPage,workflowDocument,workflowPreview,routingOwners,similarScans,duplicatePreview,duplicateTrashEnabled,automaticDuplicateTrash,autoTrashDuplicates,trashDuplicates,memberDocumentIds,readableWorkflow,applyInvoiceMetadata,applyDocumentTitle};
+  return {expenseAllowed:allowed,protectedTag,status,fingerprint,search,document,preview,privateProbe,workflowScope,workflowPage,workflowDocument,workflowPreview,routingOwners,similarScans,duplicatePreview,duplicateTrashEnabled,automaticDuplicateTrash,autoTrashDuplicates,trashDuplicates,irrelevantTrashEnabled,trashDocument,restoreDocument,memberDocumentIds,readableWorkflow,applyInvoiceMetadata,applyDocumentTitle};
 }
 module.exports={createClient,positiveId,PRIVATE_HOST};

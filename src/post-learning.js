@@ -4,7 +4,7 @@ const {types,kinds}=require('./garlic');
 const {profile}=require('./receipt');
 
 const threshold=3;
-const reasons={foreign:'Nicht für dieses Haus',info:'Nur Information oder AGB'};
+const reasons={foreign:'Nicht für dieses Haus',info:'Nur Information oder AGB',content:'Kein wichtiger Inhalt (KI)'};
 const normalize=s=>String(s??'').normalize('NFKC').toLowerCase().replace(/\s+/g,' ').trim();
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const fields={due:'Zahlungsziel',invoice_date:'Rechnungsdatum',amount_cents:'Betrag',recipient:'Zahlungsempfänger',invoice_number:'Rechnungsnummer',currency:'Währung'};

@@ -29,6 +29,12 @@ const defaultPrompts={
   information:'Prüfe, ob der Empfänger trotz des informativen Charakters ausdrücklich etwas tun soll.',
   other:'Kennzeichne nicht eindeutig zuordenbare oder widersprüchliche Schreiben als unsicher.'
 };
+// Wichtig für den Haushalt: alles mit Alltagsbezug. Unwichtig nur Pläne, nackte Tabellen, inhaltsarme Seiten und Werbung.
+const relevanceCategories={
+  finance:'Rechnung, Bank, Zahlung',contract:'Vertrag oder Versicherung',authority:'Behörde oder Steuer',everyday:'Alltag',
+  plan:'Grundriss, Bauplan oder Zeichnung',table:'Tabelle oder Liste ohne Anschreiben',empty:'Kein wesentlicher Inhalt',advert:'Werbung'
+};
+const unimportantCategories=new Set(['plan','table','empty','advert']);
 const schema={
   type:Object.keys(types).join('|'), confidence:'high|low',
   action_required:'boolean|null', no_action_evidence:'OCR-Zitat für eine bereits beglichene Rechnung, Lastschrift oder einen Nullsaldo; sonst null',
@@ -41,6 +47,7 @@ const schema={
   subject:'Kurzer, wörtlicher Betreff oder Dokumentgegenstand aus dem OCR-Text; sonst null',
   payment:{amount_cents:'integer',currency:'ISO 4217',due:'YYYY-MM-DD|null',evidence:'OCR-Zitat mit fälligem Endbetrag und Währung',due_evidence:'OCR-Zitat mit endgültigem Zahlungsziel; sonst null'},
   cancellation:{evidence:'OCR-Zitat zur Kündigung oder zum bestehenden Vertragsverhältnis',due:'ausdrücklich belegter letzter Kündigungstag im Format YYYY-MM-DD, sonst null',assessment:'kurze Einschätzung mit fehlenden Angaben und nächstem Prüfschritt',priority:'low|normal|high',draft_recommended:'boolean'},
+  relevance:{important:'boolean',category:Object.keys(relevanceCategories).join('|'),reason:'kurze deutsche Begründung'},
   actions:[{kind:Object.keys(kinds).join('|'),description:'string',priority:'low|normal|high',due:'YYYY-MM-DD|null',evidence:'wörtliches OCR-Zitat zur Handlung und ggf. Frist'}]
 };
 
@@ -119,6 +126,8 @@ function createGarlic(config=process.env, send=fetch) {
       'Wähle die passende Dokumentenart und wende deren Hinweis an.',
       ...(section?.compact?['Wiederholte OCR-Zeilen wurden gekürzt. Gib alle Schemafelder aus, auch bei null. Bei fehlendem Zusammenhang oder widersprüchlichen Fundstellen setze confidence auf low.']:
         section?['Dies ist Abschnitt '+section.number+' von '+section.total+'. Prüfe die sichtbaren Fristen und Klauseln. Andere Abschnitte können sie ergänzen.']:[]),
+      'relevance: important=true für Rechnungen, Verträge, Versicherungen, Bank, Behörden, Steuern, Gesundheit, Arbeit, Schule und alles, was den Alltag der Bewohner betrifft. '+
+      'important=false nur für Grundrisse, Baupläne und Zeichnungen, Tabellen oder Listen ohne Anschreiben und ohne Handlungsbezug, Seiten ohne wesentlichen Inhalt und Werbung. Im Zweifel important=true.',
       'Prüfe zusätzlich bei jedem Dokument, ob ein konkretes Vertragsverhältnis auf eine mögliche ordentliche oder besondere Kündigung hinweist. Setze cancellation sonst auf null.',
       'Gib bei fehlendem Kündigungstermin eine vorsichtige Einschätzung und benötigte Angaben aus. Vertragsende, Mindestlaufzeit, Zugang und letzter Kündigungstag sind unterschiedliche Angaben. Keine Frist, Rechtsgrundlage oder Zustelladresse erfinden.',
       'Eine denkbare Kündigung ist eine Prüfoption, keine Kündigungsanweisung. Empfiehl einen Entwurf nur bei einem belegten Vertragsverhältnis und einem plausiblen Anlass. Bewerte die Dringlichkeit anhand der belegten Lage und verbleibender Unsicherheit.',
@@ -241,6 +250,18 @@ function disputedSettlement(ocr){
     /\b(?:nicht|kein(?:e|en)?)\b.{0,30}\b(?:bezahlt|beglichen|überwiesen|eingezogen|abgebucht|erhalten)\b/u.test(ocr)||
     /\b(?:restbetrag|offen(?:er|en|es|e)? betrag|noch zu zahlen|noch offen|zahlbetrag|zu zahlen)\b(?!\s*[:=]?\s*(?:eur\s*)?0[,.]00\b)/u.test(ocr)||
     /(?:\bbitte überweisen|überweisen sie|noch zu überweisen|lastschrift fehlgeschlagen)\b/u.test(ocr);
+}
+
+/** KI-Einschätzung zur Wichtigkeit. Als unwichtig gilt ein Dokument nur, wenn die KI sich sicher ist,
+ * es keine wichtige Dokumentart ist und weder Aufgabe, Zahlung noch Kündigung erkannt wurde. */
+function relevanceOf(raw,data,actions,payment) {
+  const r=raw.relevance;
+  if (!r||typeof r!=='object'||Array.isArray(r)||typeof r.important!=='boolean'||!Object.hasOwn(relevanceCategories,r.category)) return null;
+  const reason=short(r.reason,200);
+  const unimportant=r.important===false&&unimportantCategories.has(r.category)&&raw.confidence==='high'&&
+    ['information','correspondence','other'].includes(data.type)&&!actions.length&&!payment&&!data.cancellation&&
+    !data.payment_suggestion&&raw.action_required!==true;
+  return {important:r.important,category:r.category,label:relevanceCategories[r.category],reason,unimportant};
 }
 
 function validate(raw,content,today) {
@@ -406,6 +427,7 @@ function validate(raw,content,today) {
       issues.add('Rechnungsnummer, Rechnungsdatum oder Zahlungsbedarf erfordern eine Prüfung.');
   }
   if (pay&&payment) pay.due=payment.due;
+  data.relevance=relevanceOf(raw,data,actions,payment);
   return {data,actions,payment,issues:[...issues]};
 }
 
@@ -452,6 +474,9 @@ async function analyzeDocument(garlic,document,prompts,today,mayContinue=()=>tru
     }
   }
   const data={...primary.data};
+  // Ein langes Dokument ist nur unwichtig, wenn jeder Abschnitt einzeln als unwichtig erkannt wurde.
+  const unimportant=sections.every(section=>section.data.relevance?.unimportant)&&!candidate&&!deadlines.size;
+  data.relevance=primary.data.relevance?{...primary.data.relevance,unimportant}:null;
   if (data.type==='invoice') {
     data.invoice_facts={};
     for (const key of ['invoice_date','payment_due','discount_due','payment_status']) {

@@ -186,3 +186,18 @@ test('Nur erlaubte Sach-Tags bei gleichem SHA-256 übernehmen und vor Papierkorb
     if(variant==='ok')assert.deepEqual(docs[moved[0].keep_id-1].tags,[30,99,101,102]);
   }
 });
+test('Nicht relevante Dokumente: Papierkorb und Wiederherstellung über die Paperless-API',async()=>{
+  const calls=[];
+  const send=async(url,options)=>{
+    calls.push([options.method||'GET',url.pathname,options.body?JSON.parse(options.body):null]);
+    return url.pathname==='/api/trash/'?Response.json({result:'OK'}):new Response(null,{status:204});
+  };
+  await assert.rejects(createClient(cfg,send).trashDocument(5),{status:403});
+  const config={...cfg,HOM_PAPERLESS_DUPLICATE_TRASH:'1'};
+  const client=createClient(config,send);
+  assert.equal(client.irrelevantTrashEnabled,true);
+  assert.equal(createClient({...config,HOM_PAPERLESS_IRRELEVANT_TRASH:'0'},send).irrelevantTrashEnabled,false);
+  await client.trashDocument(5);
+  await client.restoreDocument(5);
+  assert.deepEqual(calls,[['DELETE','/api/documents/5/',null],['POST','/api/trash/',{documents:[5],action:'restore'}]]);
+});

@@ -86,7 +86,7 @@ function archiveState(doc) {
   return doc.has_file?'complete':'metadata';
 }
 
-function createWorkflow({db,atomic,paperless,approved,correspondence,config=process.env,garlic=createGarlic(config),automaticOverride,documentRouting,expenses}) {
+function createWorkflow({db,atomic,paperless,approved,correspondence,config=process.env,garlic=createGarlic(config),automaticOverride,documentRouting,expenses,hasHomLink=()=>false}) {
   db.exec(
     "CREATE TABLE IF NOT EXISTS post_documents ("+
     "scope TEXT NOT NULL, id INTEGER NOT NULL, title TEXT NOT NULL, modified TEXT NOT NULL, visible INTEGER NOT NULL DEFAULT 1, "+
@@ -137,14 +137,20 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
       PRIMARY KEY(scope,document_id), FOREIGN KEY(scope,document_id) REFERENCES post_documents(scope,id)
     );
   `);
-  const irrelevantRow=db.prepare('SELECT reason,actor,at,learned,closed_tasks FROM post_irrelevant WHERE scope=? AND document_id=?');
+  // Papierkorb-Status in Paperless: pending → trashed, oder kept (bleibt mit Begründung im Archiv).
+  for (const [name,definition] of [['trash','TEXT'],['trash_note','TEXT'],['trash_at','TEXT']])
+    if (!db.prepare('PRAGMA table_info(post_irrelevant)').all().some(column=>column.name===name))
+      db.exec('ALTER TABLE post_irrelevant ADD COLUMN '+name+' '+definition);
+  const irrelevantRow=db.prepare('SELECT reason,actor,at,learned,closed_tasks,trash,trash_note,trash_at FROM post_irrelevant WHERE scope=? AND document_id=?');
+  const trashedRow=db.prepare("SELECT d.* FROM post_irrelevant i JOIN post_documents d ON d.scope=i.scope AND d.id=i.document_id WHERE i.scope=? AND i.document_id=? AND i.trash='trashed'");
   // Marks a document as not relevant: open tasks are closed (and remembered for an undo),
   // pending proposals dropped and the review decision no longer requested.
   function markIrrelevant(row,reason,actor,learned=false){
     const open=db.prepare("SELECT id FROM post_tasks WHERE scope=? AND document_id=? AND status<>'done'").all(row.scope,row.id).map(task=>task.id);
     db.prepare("UPDATE post_tasks SET status='done' WHERE scope=? AND document_id=? AND status<>'done'").run(row.scope,row.id);
-    db.prepare('INSERT INTO post_irrelevant(scope,document_id,reason,actor,at,learned,closed_tasks) VALUES(?,?,?,?,?,?,?) '+
-      'ON CONFLICT(scope,document_id) DO UPDATE SET reason=excluded.reason,actor=excluded.actor,at=excluded.at,learned=excluded.learned')
+    db.prepare("INSERT INTO post_irrelevant(scope,document_id,reason,actor,at,learned,closed_tasks,trash) VALUES(?,?,?,?,?,?,?,'pending') "+
+      "ON CONFLICT(scope,document_id) DO UPDATE SET reason=excluded.reason,actor=excluded.actor,at=excluded.at,learned=excluded.learned,"+
+      "trash=CASE WHEN post_irrelevant.trash='trashed' THEN 'trashed' ELSE 'pending' END,trash_note=NULL")
       .run(row.scope,row.id,reason,actor,isoNow(),Number(learned),JSON.stringify(open));
     const analysis=JSON.parse(db.prepare('SELECT analysis FROM post_documents WHERE scope=? AND id=?').get(row.scope,row.id)?.analysis||'null');
     if (analysis?.proposals?.length) analysis.proposals=[];
@@ -276,7 +282,8 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
         if (previous&&managed(doc.id)&&pilotIds.has(doc.id)) markPilot.run(s,doc.id);
         if (previous&&previous.paperless_type!==doc.document_type) setType.run(doc.document_type,s,doc.id);
       }
-      for (const doc of known) if (full&&doc.visible&&!found.has(doc.id)) {
+      const trashed=new Set(db.prepare("SELECT document_id FROM post_irrelevant WHERE scope=? AND trash='trashed'").all(s).map(r=>r.document_id));
+      for (const doc of known) if (full&&doc.visible&&!found.has(doc.id)&&!trashed.has(doc.id)) {
         db.prepare('UPDATE post_documents SET visible=0,lease=NULL,lease_until=NULL WHERE scope=? AND id=?').run(s,doc.id);
         event(s,doc.id,'HOME','access_removed');
       }
@@ -347,6 +354,12 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
     let irrelevant=irrelevantRow.get(s,row.id);
     const learnedReason=!irrelevant&&!issues.length&&learning.irrelevant(s,doc,result.data);
     if (learnedReason) {markIrrelevant(row,learnedReason,'HOM-Lernmuster',true);irrelevant=irrelevantRow.get(s,row.id);}
+    // Die KI stuft das Dokument sicher als unwichtig ein (Grundriss, nackte Tabelle, ohne Inhalt, Werbung).
+    if (!irrelevant&&result.data.relevance?.unimportant&&!row.paid_at&&!hasHomLink(row.id)&&
+        !tasks.some(task=>task.custom||task.status!=='done')) {
+      markIrrelevant(row,'content','KI-Bewertung');
+      irrelevant=irrelevantRow.get(s,row.id);
+    }
     if (!issues.length&&!irrelevant) {
       const insert=db.prepare(
         'INSERT INTO post_tasks(scope,document_id,kind,title,description,priority,due) VALUES(?,?,?,?,?,?,?) '+
@@ -573,6 +586,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
           const pending=db.prepare('SELECT attempts FROM post_documents WHERE scope=? AND id=?').get(s,row.id);
           if (pending?.attempts>0){batchFailed=true;break;} // Keep the rest of the queue intact during an upstream outage.
         }
+        await trashIrrelevant();
         if (mayRun()&&Date.now()-lastFullDiscoveryAt>=Math.max(interval,300000)) {
           await discover(s,true);
           lastFullDiscoveryAt=Date.now();
@@ -592,6 +606,48 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
       }
     });
     return current;
+  }
+
+  // Als nicht relevant markierte Dokumente in den Paperless-Papierkorb legen (wiederherstellbar).
+  let trashing=null;
+  function trashIrrelevant() {
+    if (trashing) return trashing;
+    if (!paperless.irrelevantTrashEnabled||!approved()||!scope()) return Promise.resolve();
+    const s=scope();
+    trashing=(async()=>{
+      const rows=db.prepare("SELECT d.* FROM post_irrelevant i JOIN post_documents d ON d.scope=i.scope AND d.id=i.document_id "+
+        "WHERE i.scope=? AND i.trash='pending' AND d.visible=1 ORDER BY i.at LIMIT 25").all(s);
+      const note=db.prepare('UPDATE post_irrelevant SET trash=?,trash_note=?,trash_at=? WHERE scope=? AND document_id=?');
+      for (const row of rows) {
+        const keep=reason=>{note.run('kept',reason,null,s,row.id);event(s,row.id,'HOME','paperless_trash_skipped',reason);};
+        if (row.paid_at) {keep('Zahlung bestätigt, bleibt im Archiv.');continue;}
+        if (hasHomLink(row.id)) {keep('Mit einer HOM-Ausgabe verknüpft, bleibt im Archiv.');continue;}
+        try {
+          await paperless.workflowDocument(row.id);
+          // Zwischenzeitlich wieder als relevant markiert oder Freigabe geändert: nichts verschieben.
+          if (!approved()||scope()!==s||irrelevantRow.get(s,row.id)?.trash!=='pending') continue;
+          await paperless.trashDocument(row.id);
+          note.run('trashed',null,isoNow(),s,row.id);
+          event(s,row.id,'HOME','paperless_trashed');
+        } catch (err) {
+          if (err.status===404) {keep('In Paperless nicht mehr gefunden.');continue;}
+          note.run('pending',err.message||'Papierkorb nicht erreichbar.',null,s,row.id);
+          break; // Paperless gestört: später erneut versuchen.
+        }
+      }
+    })().finally(()=>{trashing=null;});
+    return trashing;
+  }
+  async function restoreTrashed(row) {
+    try {
+      await paperless.restoreDocument(row.id);
+    } catch (err) {
+      // Bereits von Hand zurückgeholt? Dann ist es wieder lesbar.
+      try {await paperless.workflowDocument(row.id);}
+      catch {throw error('Das Dokument ist nicht mehr im Paperless-Papierkorb und lässt sich nicht zurückholen.',409);}
+    }
+    db.prepare("UPDATE post_irrelevant SET trash='restored',trash_note=NULL,trash_at=NULL WHERE scope=? AND document_id=?").run(row.scope,row.id);
+    event(row.scope,row.id,'HOME','paperless_restored');
   }
 
   function status() {
@@ -668,7 +724,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
   function viewDocument(row) {
     return {id:row.id,title:row.title,review:row.review,archive:row.archive,issue:row.issue,
       analysis:row.analysis?JSON.parse(row.analysis):null,payment:row.payment?JSON.parse(row.payment):null,paid_at:row.paid_at,updated:row.updated,
-      irrelevant:irrelevantRow.get(row.scope,row.id)?.reason??null};
+      irrelevant:irrelevantRow.get(row.scope,row.id)?.reason??null,trash:irrelevantRow.get(row.scope,row.id)?.trash??null};
   }
 
   function tasksFor(s,id) {
@@ -731,7 +787,19 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
     return ['passed','manual'].includes(row.review)&&row.modified===raw.modified&&row.digest===hash(documentInput(raw));
   }
 
+  function trashedDetail(row) {
+    const marked=irrelevantRow.get(row.scope,row.id);
+    return {...viewDocument(row),trashed:true,trash_enabled:paperless.irrelevantTrashEnabled,
+      irrelevant:{reason:marked.reason,label:irrelevantReasons[marked.reason],actor:marked.actor,at:marked.at,learned:Boolean(marked.learned),
+        trash:marked.trash,trash_note:marked.trash_note,trash_at:marked.trash_at},
+      url:null,tasks:tasksFor(row.scope,row.id),routing:null,hints:[],payment_revision:null,payment_qr:null,review_control:null,
+      mail_contacts:[],mail_ready:false,mail_error:null,
+      history:db.prepare('SELECT actor,event,detail,at FROM post_events WHERE scope=? AND document_id=? ORDER BY id DESC LIMIT 100').all(row.scope,row.id)};
+  }
+
   async function detail(id) {
+    const trashed=trashedRow.get(requireAccess(),positiveId(id));
+    if (trashed) return trashedDetail(trashed);
     const {row,raw}=await accessible(id);
     const tasks=tasksFor(row.scope,row.id).map(task=>({...task,mail:correspondence?.history(task.id)||[],gmail_draft:Boolean(correspondence?.hasDraft(task.id))}));
     const doc=viewDocument(row);
@@ -762,8 +830,9 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
       }
     }
     const marked=irrelevantRow.get(row.scope,row.id);
-    const irrelevant=marked?{reason:marked.reason,label:irrelevantReasons[marked.reason],actor:marked.actor,at:marked.at,learned:Boolean(marked.learned)}:null;
-    return {...doc,irrelevant,url:raw.url,tasks,routing,hints,payment_revision:current?version:null,payment_qr:paymentQr,review_control:managed(row.id)?{
+    const irrelevant=marked?{reason:marked.reason,label:irrelevantReasons[marked.reason],actor:marked.actor,at:marked.at,learned:Boolean(marked.learned),
+      trash:marked.trash,trash_note:marked.trash_note,trash_at:marked.trash_at}:null;
+    return {...doc,irrelevant,trash_enabled:paperless.irrelevantTrashEnabled,relevance:doc.analysis?.relevance||null,url:raw.url,tasks,routing,hints,payment_revision:current?version:null,payment_qr:paymentQr,review_control:managed(row.id)?{
       pending:Boolean(row.review_pending)||!decision, stale:!fresh,
       decision:decision?{choice:decision.choice,actor:decision.actor,at:decision.at,stale:!fresh||decision.modified!==raw.modified||Boolean(row.review_pending),
         metadata:decision.metadata,metadata_note:decision.metadata_note}:null,
@@ -1187,6 +1256,11 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
 
   async function change(id,body,actor) {
     if (!body||typeof body!=='object'||Array.isArray(body)) throw error('Ungültige Änderung.');
+    const inTrash=trashedRow.get(requireAccess(),positiveId(id));
+    if (inTrash) {
+      if (body.action!=='relevant') throw error('Das Dokument liegt im Paperless-Papierkorb. Zuerst mit „Doch relevant“ zurückholen.',409);
+      await restoreTrashed(inTrash);
+    }
     const {row,raw}=await accessible(id);
     const s=row.scope;
     id=row.id;
@@ -1416,6 +1490,13 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
       if (current) current.finally(()=>sync());
       else sync();
     }
+    if (body.action==='irrelevant'&&paperless.irrelevantTrashEnabled) {
+      await trashIrrelevant().catch(()=>{});
+      const state=irrelevantRow.get(s,id);
+      notice=(notice||'Als nicht relevant markiert.')+(state?.trash==='trashed'?' In den Paperless-Papierkorb verschoben.':
+        state?.trash==='kept'?' Bleibt in Paperless: '+state.trash_note:' Wird beim nächsten Lauf in den Paperless-Papierkorb verschoben.');
+    }
+    if (body.action==='relevant'&&inTrash) notice=(notice||'Wieder als relevant markiert.')+' Aus dem Paperless-Papierkorb zurückgeholt.';
     return notice?{ok:true,notice}:{ok:true};
   }
 
