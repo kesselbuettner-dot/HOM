@@ -360,6 +360,21 @@ test('Offene Vorschläge stehen oben mit zwei Entscheidungsknöpfen und ehrlich 
  assert.equal(vm.runInContext("postProposalNames([{kind:'pay'},{kind:'monitor'},{kind:'pay'}])",ctx),'Zahlung, Wiedervorlage');
 });
 
+test('Nicht-relevant-Karte erklärt Papierkorb, Zurückholen und KI-Begründung',()=>{
+ const ctx=pageRender();
+ ctx.document.addEventListener=()=>{};
+ vm.runInContext(fs.readFileSync(path.join(__dirname,'..','public','post-ui.js'),'utf8'),ctx);
+ const card=doc=>vm.runInContext('postRelevanceCard('+JSON.stringify(doc)+')',ctx);
+ assert.match(card({trash_enabled:true}),/Papierkorb und lässt sich von dort zurückholen/);
+ assert.match(card({trash_enabled:false}),/In Paperless wird nichts gelöscht/);
+ const trashed=card({trash_enabled:true,relevance:{reason:'Nur ein Grundriss'},irrelevant:{label:'Kein wichtiger Inhalt (KI)',actor:'KI-Bewertung',at:'2026-12-18T10:00:00Z',trash:'trashed',trash_at:'2026-12-18T10:05:00Z'}});
+ assert.match(trashed,/Von der KI als unwichtig eingestuft: Nur ein Grundriss/);
+ assert.match(trashed,/im Paperless-Papierkorb/);
+ assert.match(trashed,/Doch relevant, zurückholen/);
+ assert.match(card({trash_enabled:true,irrelevant:{label:'x',actor:'Eric',at:'2026-12-18T10:00:00Z',trash:'kept',trash_note:'Zahlung bestätigt, bleibt im Archiv.'}}),/Es bleibt in Paperless: Zahlung bestätigt/);
+ assert.match(vm.runInContext('postPreview({id:4,trashed:true})',ctx),/liegt im Paperless-Papierkorb/);
+});
+
 test('Update-Zeichen in der Leiste: nur für Admins bei verfügbarem oder laufendem Update',()=>{
  const html=fs.readFileSync(path.join(__dirname,'..','public','index.html'),'utf8');
  assert.match(html,/id="updateBadge"[^>]*data-settings-area="house"[^>]*data-focus-update[^>]*hidden/);

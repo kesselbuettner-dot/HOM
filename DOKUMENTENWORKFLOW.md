@@ -23,6 +23,12 @@ Unter **Hauseinstellungen → Lernzentrum** sehen Administratoren die seit diese
 
 Unter **Dokumente aufräumen** zeigt HOM bei aktivierter Automatik die Zahl der geprüften, verschobenen und übersprungenen Kopien. Ab diesem Update werden die Gründe für übersprungene Kopien je Lauf mitgezählt. Pro Stunde verschiebt HOM bis zu 20 verifizierte Kopien in den Paperless-Papierkorb. Es vergleicht SHA-256 der Originaldateien und prüft Metadaten und Verknüpfungen. Ähnliche OCR-Texte reichen dafür nicht aus.
 
+## Nicht relevante Dokumente und Paperless-Papierkorb
+
+Die KI bewertet bei jeder Prüfung, ob ein Dokument wichtig ist. Wichtig sind Rechnungen, Verträge, Versicherungen, Bank, Behörden, Steuern, Gesundheit, Arbeit, Schule und alles mit Alltagsbezug. Als unwichtig gelten Grundrisse, Baupläne und Zeichnungen, Tabellen oder Listen ohne Anschreiben, Seiten ohne wesentlichen Inhalt und Werbung. HOM übernimmt die Einstufung „unwichtig“ nur, wenn die KI sich sicher ist, das Dokument keine Rechnung, kein Vertrag, keine Versicherung, kein Bescheid und keine Mahnung ist und weder Aufgabe, Zahlung noch Kündigung erkannt wurde. Lange Dokumente gelten nur als unwichtig, wenn jeder Abschnitt so eingestuft wurde.
+
+Als nicht relevant markierte Dokumente (von Hand, über ein Lernmuster oder durch die KI) verschiebt HOM in den **Paperless-Papierkorb**, nie endgültig. „Doch relevant“ holt sie zurück. Dokumente mit bestätigter Zahlung oder mit einer HOM-Ausgabe verknüpft bleiben in Paperless. Voraussetzung ist dieselbe Freigabe wie für Duplikate (`HOM_PAPERLESS_DUPLICATE_TRASH=1`); mit `HOM_PAPERLESS_IRRELEVANT_TRASH=0` lässt sich nur dieser Teil abschalten. Paperless leert den Papierkorb nach der dort eingestellten Frist (Standard 30 Tage); danach ist ein Zurückholen nicht mehr möglich.
+
 ## Auf dem NAS einrichten
 
 1. Bestehendes HOM-Datenvolume sichern. Die zur Installation passende aktualisierte Compose-Datei mit den bestehenden Werten, Netzwerken und Volumes verwenden. Die App braucht vom Container aus Zugriff auf die vorhandenen Paperless- und Garlic-Adressen. Die Compose-Dateien öffnen dafür keine zusätzlichen Ports.

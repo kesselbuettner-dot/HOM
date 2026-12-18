@@ -172,7 +172,7 @@ function automaticOverride(key){
 }
 const {createExpenses,duplicate:duplicateInvoice}=require('./src/post-expenses');
 const expenses=createExpenses({db,validate,insert,allowed:paperless.expenseAllowed,routing:documentRouting});
-const post=createWorkflow({db,atomic,expenses,paperless,garlic,correspondence,documentRouting,approved:paperlessApproved,automaticOverride:automaticOverride('documents')});
+const post=createWorkflow({db,atomic,expenses,paperless,garlic,correspondence,documentRouting,hasHomLink:id=>hasHomLink(id),approved:paperlessApproved,automaticOverride:automaticOverride('documents')});
 const inboxCleanupKey='mail_tidy_inbox';
 const mailTriage=createMailTriage({db,garlic,automaticOverride:automaticOverride('gmail'),
   inboxCleanupOverride:readAutomation.get(inboxCleanupKey)?.value==='1',protectedCorrespondence:correspondence.isProtected});
