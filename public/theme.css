@@ -328,3 +328,14 @@ footer{color:var(--muted)}
 /* Zählerwechsel: Kontrollkästchen im Formular */
 .check-line{display:flex;align-items:center;gap:10px;font-weight:600;color:var(--ink);cursor:pointer}
 .check-line input{width:18px;height:18px;margin:0;accent-color:var(--accent)}
+
+/* Update-Zeichen in der oberen Leiste */
+.update-badge{display:inline-flex;align-items:center;gap:6px;height:36px;padding:0 12px;border-radius:999px;border:1px solid var(--accent-line);background:var(--soft);color:var(--accent-ink);font:inherit;font-size:13px;font-weight:700;cursor:pointer;position:relative}
+.update-badge[hidden]{display:none}
+.update-badge:hover{background:var(--accent);color:var(--on-accent)}
+.update-badge .symbol{width:16px;height:16px}
+.update-badge::after{content:"";position:absolute;top:-2px;right:-2px;width:9px;height:9px;border-radius:50%;background:var(--warn);box-shadow:0 0 0 2px var(--topbar)}
+.update-badge.busy::after{background:var(--accent);animation:update-pulse 1.4s ease-in-out infinite}
+@keyframes update-pulse{50%{transform:scale(.6)}}
+@media (max-width:1060px){.update-badge span{display:none}.update-badge{width:36px;padding:0;justify-content:center}}
+@media (prefers-reduced-motion:reduce){.update-badge.busy::after{animation:none}}
