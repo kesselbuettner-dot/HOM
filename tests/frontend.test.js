@@ -359,3 +359,20 @@ test('Offene Vorschläge stehen oben mit zwei Entscheidungsknöpfen und ehrlich 
  assert.doesNotMatch(none,/Was ist zu tun\?/);
  assert.equal(vm.runInContext("postProposalNames([{kind:'pay'},{kind:'monitor'},{kind:'pay'}])",ctx),'Zahlung, Wiedervorlage');
 });
+
+test('Update-Zeichen in der Leiste: nur für Admins bei verfügbarem oder laufendem Update',()=>{
+ const html=fs.readFileSync(path.join(__dirname,'..','public','index.html'),'utf8');
+ assert.match(html,/id="updateBadge"[^>]*data-settings-area="house"[^>]*data-focus-update[^>]*hidden/);
+ const ctx=pageRender();
+ vm.runInContext(`
+  var badge={hidden:true,title:'',attrs:{},classes:new Set(),span:{textContent:''},
+   setAttribute(k,v){this.attrs[k]=v},querySelector(){return this.span},
+   classList:{toggle:(c,on)=>on?badge.classes.add(c):badge.classes.delete(c)}};`,ctx);
+ ctx.document.getElementById=id=>id==='updateBadge'?vm.runInContext('badge',ctx):null;
+ const run=code=>JSON.parse(vm.runInContext(code+';JSON.stringify({hidden:badge.hidden,label:badge.attrs["aria-label"],text:badge.span.textContent,busy:badge.classes.has("busy")})',ctx));
+ assert.deepEqual(run("account={role:'admin'};setUpdateBadge({configured:true,available:true})"),{hidden:false,label:'Update verfügbar',text:'Update',busy:false});
+ assert.equal(run("setUpdateBadge({configured:true,available:false})").hidden,true);
+ assert.deepEqual(run("setUpdateBadge({configured:true,operation:{phase:'restarting'}})"),{hidden:false,label:'Update wird installiert',text:'Läuft …',busy:true});
+ assert.equal(run("setUpdateBadge({configured:true,operation:{phase:'done'}})").hidden,true);
+ assert.equal(run("account={role:'user'};setUpdateBadge({configured:true,available:true})").hidden,true);
+});

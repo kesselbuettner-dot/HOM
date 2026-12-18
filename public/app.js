@@ -17,7 +17,7 @@ labels.ki='KI-Warteschlange';
 labels.documentCleanup='Dokumente aufräumen';
 labels.myTasks='Meine Aufgaben';
 let db={households:[],meters:[],readings:[],tariffs:[],invoices:[],payments:[],standing_orders:[],provider_installments:[],household_changes:[]},report=null;
-let account=null, houseTitle='Villa Kunterbunt', users=[];
+let account=null, houseTitle='Villa Kunterbunt', users=[], authEnabled=false, updateBadgeStarted=false, focusWebUpdate=false;
 let view='dashboard', year=new Date().getFullYear(), modalType='', editingID=null, forecastResult=null, timer;
 const root=$('content');
 function notify(message,error=false){const toast=$('toast');toast.textContent=message;toast.style.background=error?'#a34242':'#14343e';toast.classList.add('show');clearTimeout(timer);timer=setTimeout(()=>toast.classList.remove('show'),5000);}
@@ -40,7 +40,7 @@ function updateHouseShell(){
   document.title=houseTitle+' · Hauskosten-Manager';
 }
 async function loadUsers(){const response=await api('/api/users');users=response.users;}
-async function refresh(){try{const [data,result,session]=await Promise.all([api('/api/state'),api(`/api/report?year=${year}`),api('/api/auth/me')]);db=data;report=result;account=session.user;houseTitle=session.house_title||'Villa Kunterbunt';if(view==='users'&&isAdmin())await loadUsers();updateHouseShell();render();}catch(err){notify(err.message,true);root.innerHTML=`<div class="notice error">${E(err.message)}</div>`;}}
+async function refresh(){try{const [data,result,session]=await Promise.all([api('/api/state'),api(`/api/report?year=${year}`),api('/api/auth/me')]);db=data;report=result;account=session.user;authEnabled=Boolean(session.auth_enabled);houseTitle=session.house_title||'Villa Kunterbunt';if(!updateBadgeStarted&&isAdmin()&&authEnabled){updateBadgeStarted=true;checkUpdateBadge();}if(view==='users'&&isAdmin())await loadUsers();updateHouseShell();render();}catch(err){notify(err.message,true);root.innerHTML=`<div class="notice error">${E(err.message)}</div>`;}}
 function go(name){
   if(!account||!Object.hasOwn(labels,name))return;
   if(['users','settings','post','ki','documentCleanup'].includes(name)&&!isAdmin()){
@@ -352,7 +352,26 @@ async function loadReviewAutomation(){
   try {updateReviewAutomation(target,await api('/api/review-automation'));}
   catch {if (target.isConnected) target.textContent='Prüfstatus konnte nicht geladen werden.';}
 }
-let webUpdateTimer,webUpdatePending=false,webUpdateRequest=0;
+let webUpdateTimer,webUpdatePending=false,webUpdateRequest=0,updateBadgeTimer;
+
+/** Zeichen in der oberen Leiste: neue HOM-Version verfügbar oder Update läuft (nur Administratoren). */
+function setUpdateBadge(state){
+  const badge=$('updateBadge');
+  if(!badge?.classList)return;
+  const phase=state?.operation?.phase;
+  const running=['downloading','restarting','restoring'].includes(phase);
+  badge.hidden=!(isAdmin()&&(state?.available||running));
+  badge.classList.toggle('busy',running);
+  const label=running?'Update wird installiert':'Update verfügbar';
+  badge.title=label;badge.setAttribute('aria-label',label);
+  badge.querySelector('span').textContent=running?'Läuft …':'Update';
+}
+async function checkUpdateBadge(){
+  clearTimeout(updateBadgeTimer);
+  if(!isAdmin()||!authEnabled){setUpdateBadge(null);return;}
+  try{setUpdateBadge(await api('/api/web-update',{signal:AbortSignal.timeout(22000)}));}catch{}
+  updateBadgeTimer=setTimeout(checkUpdateBadge,15*60000);
+}
 
 function webUpdatePanel(){
   return '<section class="card setting-card" id="webUpdate" hidden><h2>HOM aktualisieren</h2>'+
@@ -384,6 +403,8 @@ function showWebUpdate(panel,state){
   if (phase==='error'&&state.operation.backup)
     panel.querySelector('[role="status"]').append(' Datensicherung: '+state.operation.backup+'.');
   offer.hidden=!state.available||running;
+  setUpdateBadge(state);
+  if(focusWebUpdate){focusWebUpdate=false;panel.scrollIntoView({block:'center'});(running||offer.hidden?panel:offer).focus?.();}
   offer.dataset.target=state.target||'';
   offer.disabled=webUpdatePending;
   return running;
@@ -1191,7 +1212,7 @@ function register(){
      postBatch=null;postAiReturn=false;postMode='overview';postFilter=target.dataset.postFilter;postPage=1;
      go('post');return;
    }
-   if(target.dataset.settingsArea){menu.destination=target.dataset.settingsArea;go('settings');return;}
+   if(target.dataset.settingsArea){if(target.hasAttribute('data-focus-update'))focusWebUpdate=true;menu.destination=target.dataset.settingsArea;go('settings');return;}
    if(target.dataset.nav){go(target.dataset.nav);return;}
    if(target.dataset.add){openModal(target.dataset.add,{meter_id:target.dataset.meter,household_id:target.dataset.household});return;}
    if(target.dataset.del){await removeEntry(target.dataset.del,Number(target.dataset.id));return;}
