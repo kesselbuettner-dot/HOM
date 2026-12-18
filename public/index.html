@@ -2,11 +2,12 @@
 <html lang="de">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#102b33"><title>Hauskosten-Manager</title>
+  <meta name="theme-color" content="#ffffff"><title>Hauskosten-Manager</title>
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="apple-touch-icon" href="/hom-icon-192.png">
   <link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/post.css">
-  <link rel="stylesheet" href="/navigation.css">
+  <link rel="stylesheet" href="/navigation.css"><link rel="stylesheet" href="/theme.css">
+  <script src="/theme.js"></script>
   <script src="/navigation.js" defer></script>
   <script src="/post-ui.js" defer></script>
   <script src="/smart.js" defer></script>
@@ -16,7 +17,7 @@
 <svg width="0" height="0" aria-hidden="true" style="position:absolute">
   <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 10 12 3l9 7v11h-7v-7h-4v7H3z"/></symbol>
   <symbol id="i-dashboard" viewBox="0 0 24 24"><path d="M3 3h7v8H3zM14 3h7v5h-7zM3 15h7v6H3zM14 12h7v9h-7z"/></symbol>
-  <symbol id="i-post" viewBox="0 0 24 24"><path d="M3 6h7l2 2h9v12H3zM3 6V4h7l2 2h7v2M8 14l3 3 5-5"/></symbol>
+  <symbol id="i-post" viewBox="0 0 24 24"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5h13L22 12v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-6z"/></symbol>
   <symbol id="i-myTasks" viewBox="0 0 24 24"><path d="M9 5H5v16h14V5h-4M9 3h6v4H9zM8 14l3 3 5-6"/></symbol>
   <symbol id="i-ki" viewBox="0 0 24 24"><path d="M6 6h12v12H6zM9 2v4m6-4v4M9 18v4m6-4v4M2 9h4m-4 6h4m12-6h4m-4 6h4M10 10h4v4h-4z"/></symbol>
   <symbol id="i-documentCleanup" viewBox="0 0 24 24"><path d="M8 8h12v13H8zM4 16H3V3h12v1M11 14l2 2 4-4"/></symbol>
@@ -35,64 +36,127 @@
   <symbol id="i-menu" viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></symbol>
   <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></symbol>
   <symbol id="i-search" viewBox="0 0 24 24"><path d="M10 3a7 7 0 1 1 0 14 7 7 0 0 1 0-14M15 15l6 6"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-left" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
+  <symbol id="i-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+  <symbol id="i-wallet" viewBox="0 0 24 24"><path d="M20 7H5a2 2 0 0 1 0-4h13v4"/><path d="M3 5v14a2 2 0 0 0 2 2h15V7"/><path d="M16 14h.01"/></symbol>
+  <symbol id="i-palette" viewBox="0 0 24 24"><path d="M12 22a10 10 0 1 1 10-10c0 2.5-2 3.5-4 3.5h-2a2 2 0 0 0-1.5 3.3A2 2 0 0 1 12 22z"/><path d="M7.5 10.5h.01M12 7h.01M16.5 10.5h.01"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><path d="M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></symbol>
+  <symbol id="i-monitor" viewBox="0 0 24 24"><path d="M2 4h20v13H2zM8 21h8M12 17v4"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0zM12 9v4M12 17h.01"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12zM12 9a3 3 0 1 1 0 6 3 3 0 0 1 0-6"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18M12 7v5l3 2"/></symbol>
+  <symbol id="i-mail" viewBox="0 0 24 24"><path d="M2 4h20v16H2zM22 6l-10 7L2 6"/></symbol>
 </svg>
-<div class="layout">
-  <aside class="sidebar" id="sidebar" aria-label="Menü">
-    <div class="brand"><div class="brand-mark"><svg class="symbol" aria-hidden="true"><use href="#i-home"/></svg></div><div><b>HOM</b><small id="brandHouseTitle">Villa Kunterbunt</small></div>
-      <button id="closeMenu" aria-label="Menü schließen"><svg class="symbol" aria-hidden="true"><use href="#i-close"/></svg></button>
+
+<header class="topnav" id="topnav">
+  <div class="topnav-in">
+    <button type="button" class="brand" data-nav="dashboard" aria-label="Zur Übersicht">
+      <span class="brand-mark"><svg class="symbol" aria-hidden="true"><use href="#i-home"/></svg></span>
+      <span class="brand-text"><b>HOM</b><small id="brandHouseTitle">Villa Kunterbunt</small></span>
+    </button>
+
+    <nav id="navigation" class="nav-tabs" aria-label="Hauptnavigation">
+      <button type="button" class="nav-tab active" data-nav="dashboard" aria-current="page"><svg class="symbol" aria-hidden="true"><use href="#i-dashboard"/></svg>Übersicht</button>
+      <button type="button" class="nav-tab" data-nav="post" id="navPost" hidden data-keys="posteingang dokumente aufgaben paperless prüfstapel"><svg class="symbol" aria-hidden="true"><use href="#i-post"/></svg>Posteingang <b id="navPostCount" class="post-nav-count" aria-hidden="true" hidden></b></button>
+      <button type="button" class="nav-tab" data-nav="myTasks" id="navMyTasks" hidden><svg class="symbol" aria-hidden="true"><use href="#i-myTasks"/></svg>Meine Aufgaben</button>
+      <div class="dd" data-group="finance">
+        <button type="button" class="nav-tab" data-menu="menuFinance" aria-expanded="false" aria-controls="menuFinance"><svg class="symbol" aria-hidden="true"><use href="#i-wallet"/></svg>Finanzen<svg class="symbol chev" aria-hidden="true"><use href="#i-down"/></svg></button>
+        <div class="dd-menu" id="menuFinance" hidden>
+          <button type="button" data-nav="invoices" data-keys="ausgaben belege"><svg class="symbol" aria-hidden="true"><use href="#i-invoices"/></svg><span><b>Rechnungen</b><small>Alle Belege des Jahres</small></span></button>
+          <button type="button" data-nav="payments" data-keys="zahlungen daueraufträge"><svg class="symbol" aria-hidden="true"><use href="#i-payments"/></svg><span><b>Abschläge</b><small>Zahlungen je Haushalt</small></span></button>
+          <button type="button" data-nav="report" data-keys="abrechnung pdf excel"><svg class="symbol" aria-hidden="true"><use href="#i-report"/></svg><span><b>Jahresabrechnung</b><small>PDF, CSV und Excel</small></span></button>
+          <button type="button" data-nav="forecast" data-keys="szenarien"><svg class="symbol" aria-hidden="true"><use href="#i-forecast"/></svg><span><b>Kostenprognose</b><small>Szenarien bis 10 Jahre</small></span></button>
+        </div>
+      </div>
+      <div class="dd" data-group="house">
+        <button type="button" class="nav-tab" data-menu="menuHouse" aria-expanded="false" aria-controls="menuHouse"><svg class="symbol" aria-hidden="true"><use href="#i-home"/></svg>Haus<svg class="symbol chev" aria-hidden="true"><use href="#i-down"/></svg></button>
+        <div class="dd-menu" id="menuHouse" hidden>
+          <button type="button" data-nav="households" data-keys="wohnungen wohneinheiten"><svg class="symbol" aria-hidden="true"><use href="#i-households"/></svg><span><b>Haushalte</b><small>Wohneinheiten, Fläche, Personen</small></span></button>
+          <button type="button" data-nav="meters" data-keys="ablesung zählerstand"><svg class="symbol" aria-hidden="true"><use href="#i-meters"/></svg><span><b>Zähler &amp; Stände</b><small>Haupt- und Unterzähler</small></span></button>
+          <button type="button" data-nav="tariffs" data-keys="verträge kündigung"><svg class="symbol" aria-hidden="true"><use href="#i-tariffs"/></svg><span><b>Tarife &amp; Verträge</b><small>Preise, Laufzeiten, Kündigung</small></span></button>
+        </div>
+      </div>
+    </nav>
+
+    <div class="top-right">
+      <button type="button" class="search-btn" id="openPalette" aria-label="Suchen (Strg+K)" aria-haspopup="dialog"><svg class="symbol" aria-hidden="true"><use href="#i-search"/></svg><span>Suchen</span><kbd>Strg K</kbd></button>
+      <div class="year-step" role="group" aria-label="Abrechnungsjahr">
+        <button type="button" data-year-step="-1" aria-label="Vorjahr"><svg class="symbol" aria-hidden="true"><use href="#i-left"/></svg></button>
+        <select id="yearPick" aria-label="Abrechnungsjahr auswählen"></select>
+        <button type="button" data-year-step="1" aria-label="Folgejahr"><svg class="symbol" aria-hidden="true"><use href="#i-right"/></svg></button>
+      </div>
+      <div class="dd">
+        <button type="button" class="tool-btn" data-menu="menuTheme" aria-expanded="false" aria-controls="menuTheme" aria-label="Farbschema" title="Farbschema"><svg class="symbol" aria-hidden="true"><use href="#i-palette"/></svg></button>
+        <div class="dd-menu right theme-menu" id="menuTheme" hidden data-theme-controls></div>
+      </div>
+      <div class="dd create-dd">
+        <button type="button" class="btn primary" data-menu="menuCreate" aria-expanded="false" aria-controls="menuCreate" aria-label="Erfassen"><svg class="symbol" aria-hidden="true"><use href="#i-plus"/></svg><span>Erfassen</span></button>
+        <div class="dd-menu right" id="menuCreate" hidden>
+          <button type="button" data-add="invoice"><svg class="symbol" aria-hidden="true"><use href="#i-invoices"/></svg><span><b>Rechnung</b><small>Betrag, Zeitraum, Kostenart</small></span></button>
+          <button type="button" data-add="reading"><svg class="symbol" aria-hidden="true"><use href="#i-meters"/></svg><span><b>Zählerstand</b><small>Ablesung mit Datum</small></span></button>
+          <button type="button" data-add="payment"><svg class="symbol" aria-hidden="true"><use href="#i-payments"/></svg><span><b>Abschlag / Zahlung</b><small>Eingang je Haushalt</small></span></button>
+          <button type="button" data-add="tariff"><svg class="symbol" aria-hidden="true"><use href="#i-tariffs"/></svg><span><b>Tarif oder Vertrag</b><small>Preise und Kündigungsfrist</small></span></button>
+        </div>
+      </div>
+      <div class="dd">
+        <button type="button" class="avatar" id="accountButton" data-menu="menuAccount" aria-expanded="false" aria-controls="menuAccount" aria-label="Konto und Verwaltung"><span id="accountInitials">·</span></button>
+        <div class="dd-menu right" id="menuAccount" hidden>
+          <div class="dd-head"><b id="accountName"></b><small id="accountRole"></small></div>
+          <button type="button" data-nav="profile" data-keys="passwort profil"><svg class="symbol" aria-hidden="true"><use href="#i-profile"/></svg><span>Mein Konto</span></button>
+          <button type="button" data-nav="settings" id="navSettings" hidden data-keys="update gmail paperless belegzuordnung automatik"><svg class="symbol" aria-hidden="true"><use href="#i-settings"/></svg><span>Hauseinstellungen</span></button>
+          <button type="button" data-nav="users" id="navUsers" hidden data-keys="benutzer konten rollen"><svg class="symbol" aria-hidden="true"><use href="#i-users"/></svg><span>Benutzerverwaltung</span></button>
+          <button type="button" data-nav="backup" data-keys="backup sicherung wiederherstellen"><svg class="symbol" aria-hidden="true"><use href="#i-backup"/></svg><span>Datensicherung</span></button>
+          <hr>
+          <form class="logout-form" action="/logout" method="post"><button class="logout-button" type="submit"><svg class="symbol" aria-hidden="true"><use href="#i-logout"/></svg><span>Abmelden</span></button></form>
+        </div>
+      </div>
     </div>
-    <label class="menu-search"><svg class="symbol" aria-hidden="true"><use href="#i-search"/></svg><input id="menuSearch" type="search" autocomplete="off" placeholder="Menü durchsuchen" aria-label="Menü durchsuchen" aria-controls="navigation"></label>
-    <nav id="navigation" aria-label="Hauptnavigation">
-      <div>
-        <button data-nav="dashboard" data-keys="start dashboard" class="active" aria-current="page"><svg class="symbol" aria-hidden="true"><use href="#i-dashboard"/></svg>Übersicht</button>
-        <button data-nav="post" id="navPost" hidden data-keys="posteingang paperless prüfstapel"><svg class="symbol" aria-hidden="true"><use href="#i-post"/></svg>Dokumente & Aufgaben <b id="navPostCount" class="post-nav-count" aria-hidden="true" hidden></b></button>
-        <button data-nav="myTasks" id="navMyTasks" hidden><svg class="symbol" aria-hidden="true"><use href="#i-myTasks"/></svg>Meine Aufgaben</button>
-      </div>
-      <div>
-        <div class="side-label">Finanzen</div>
-        <button data-nav="invoices" data-keys="ausgaben"><svg class="symbol" aria-hidden="true"><use href="#i-invoices"/></svg>Rechnungen</button>
-        <button data-nav="payments" data-keys="zahlungen"><svg class="symbol" aria-hidden="true"><use href="#i-payments"/></svg>Abschläge</button>
-        <button data-nav="report"><svg class="symbol" aria-hidden="true"><use href="#i-report"/></svg>Jahresabrechnung</button>
-        <button data-nav="forecast"><svg class="symbol" aria-hidden="true"><use href="#i-forecast"/></svg>Kostenprognose</button>
-      </div>
-      <div>
-        <div class="side-label">Haus</div>
-        <button data-nav="households"><svg class="symbol" aria-hidden="true"><use href="#i-households"/></svg>Haushalte</button>
-        <button data-nav="meters" data-keys="ablesung"><svg class="symbol" aria-hidden="true"><use href="#i-meters"/></svg>Zähler & Stände</button>
-        <button data-nav="tariffs" data-keys="verträge"><svg class="symbol" aria-hidden="true"><use href="#i-tariffs"/></svg>Tarife</button>
-      </div>
-      <div>
-        <div class="side-label">Verwaltung</div>
-        <button data-nav="settings" id="navSettings" hidden data-keys="update gmail paperless belegzuordnung automatik"><svg class="symbol" aria-hidden="true"><use href="#i-settings"/></svg>Hauseinstellungen</button>
-        <button data-nav="users" id="navUsers" hidden><svg class="symbol" aria-hidden="true"><use href="#i-users"/></svg>Benutzerverwaltung</button>
-        <button data-nav="ki" id="navKi" hidden data-keys="garlic verarbeitung"><svg class="symbol" aria-hidden="true"><use href="#i-ki"/></svg>KI-Warteschlange</button>
-        <button data-nav="documentCleanup" id="navDocumentCleanup" hidden data-keys="duplikate"><svg class="symbol" aria-hidden="true"><use href="#i-documentCleanup"/></svg>Dokumente aufräumen</button>
-        <button data-nav="backup" data-keys="backup"><svg class="symbol" aria-hidden="true"><use href="#i-backup"/></svg>Datensicherung</button>
-        <button data-nav="profile" data-keys="passwort profil"><svg class="symbol" aria-hidden="true"><use href="#i-profile"/></svg>Mein Konto</button>
-      </div>
-      <p id="menuEmpty" role="status" hidden>Kein Menüpunkt gefunden.</p>
-    </nav>
-    <form class="logout-form" action="/logout" method="post"><button class="logout-button" type="submit"><svg class="symbol" aria-hidden="true"><use href="#i-logout"/></svg>Abmelden</button></form>
-  </aside>
-  <div id="menuShade" hidden></div>
-  <div class="main-area">
-    <header class="topbar">
-      <button id="mobileMenu" class="mobile-menu" aria-label="Menü öffnen" aria-controls="sidebar" aria-expanded="false"><svg class="symbol" aria-hidden="true"><use href="#i-menu"/></svg></button>
-      <div class="crumb"><span id="headerHouseTitle">Villa Kunterbunt</span><span class="slash">/</span><strong id="crumbLabel">Übersicht</strong></div>
-      <div class="top-right"><button class="account-chip" data-nav="profile"><svg class="symbol" aria-hidden="true"><use href="#i-profile"/></svg><span id="accountName"></span></button><label class="year-label">Abrechnungsjahr <select id="yearPick" aria-label="Jahr auswählen"></select></label></div>
-    </header>
-    <main id="content" tabindex="-1"><div class="loading">Anwendung wird geladen …</div></main>
-    <footer>Hauskosten-Manager <span>·</span> Nur lokale Speicherung <span>·</span> Keine Steuer- oder Rechtsberatung</footer>
-    <nav id="shortcuts" aria-label="Schnellzugriff">
-      <button data-nav="dashboard" aria-current="page"><svg class="symbol" aria-hidden="true"><use href="#i-dashboard"/></svg>Übersicht</button>
-      <button data-nav="post" id="shortPost" hidden><svg class="symbol" aria-hidden="true"><use href="#i-post"/></svg>Dokumente</button>
-      <button data-nav="myTasks" id="shortTasks" hidden><svg class="symbol" aria-hidden="true"><use href="#i-myTasks"/></svg>Aufgaben</button>
-      <button data-nav="invoices"><svg class="symbol" aria-hidden="true"><use href="#i-invoices"/></svg>Rechnungen</button>
-      <button data-nav="meters"><svg class="symbol" aria-hidden="true"><use href="#i-meters"/></svg>Zähler</button>
-      <button id="moreMenu" aria-controls="sidebar" aria-expanded="false"><svg class="symbol" aria-hidden="true"><use href="#i-menu"/></svg>Menü</button>
-    </nav>
+  </div>
+  <nav id="subnav" class="subnav" aria-label="Posteingang" hidden>
+    <div class="subnav-in">
+      <button type="button" data-nav="post" data-sub="post"><svg class="symbol" aria-hidden="true"><use href="#i-post"/></svg>Dokumente &amp; Aufgaben</button>
+      <button type="button" data-nav="ki" id="navKi" hidden data-keys="garlic verarbeitung warteschlange"><svg class="symbol" aria-hidden="true"><use href="#i-ki"/></svg>KI-Warteschlange</button>
+      <button type="button" data-nav="documentCleanup" id="navDocumentCleanup" hidden data-keys="duplikate aufräumen"><svg class="symbol" aria-hidden="true"><use href="#i-documentCleanup"/></svg>Dokumente aufräumen</button>
+    </div>
+  </nav>
+</header>
+<p class="sr-only" aria-live="polite"><span id="headerHouseTitle">Villa Kunterbunt</span> · <span id="crumbLabel">Übersicht</span></p>
+
+<div class="main-area">
+  <main id="content" tabindex="-1"><div class="loading">Anwendung wird geladen …</div></main>
+  <footer>Hauskosten-Manager <span>·</span> Nur lokale Speicherung <span>·</span> Keine Steuer- oder Rechtsberatung</footer>
+</div>
+
+<nav id="shortcuts" aria-label="Schnellzugriff">
+  <button type="button" data-nav="dashboard" aria-current="page"><svg class="symbol" aria-hidden="true"><use href="#i-dashboard"/></svg>Übersicht</button>
+  <button type="button" data-nav="post" id="shortPost" hidden><svg class="symbol" aria-hidden="true"><use href="#i-post"/></svg>Eingang<b class="short-count" id="shortPostCount" hidden></b></button>
+  <button type="button" data-nav="myTasks" id="shortTasks" hidden><svg class="symbol" aria-hidden="true"><use href="#i-myTasks"/></svg>Aufgaben</button>
+  <button type="button" class="fab" data-menu="menuCreateMobile" aria-expanded="false" aria-controls="menuCreateMobile" aria-label="Erfassen"><svg class="symbol" aria-hidden="true"><use href="#i-plus"/></svg></button>
+  <button type="button" data-nav="invoices"><svg class="symbol" aria-hidden="true"><use href="#i-invoices"/></svg>Rechnungen</button>
+  <button type="button" id="moreMenu" aria-haspopup="dialog" aria-expanded="false" aria-controls="sheet"><svg class="symbol" aria-hidden="true"><use href="#i-menu"/></svg>Mehr</button>
+</nav>
+<div class="dd-menu sheet-menu" id="menuCreateMobile" hidden></div>
+
+<div id="sheet" class="sheet-shade" hidden>
+  <div class="sheet" role="dialog" aria-modal="true" aria-label="Menü">
+    <div class="sheet-head"><b>Menü</b><button type="button" class="tool-btn" data-close-sheet aria-label="Menü schließen"><svg class="symbol" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+    <div id="sheetNav"></div>
+    <div class="sheet-label">Farbschema</div>
+    <div data-theme-controls></div>
   </div>
 </div>
+
+<div id="palette" class="palette-shade" hidden>
+  <div class="palette" role="dialog" aria-modal="true" aria-label="Suchen">
+    <label class="palette-input"><svg class="symbol" aria-hidden="true"><use href="#i-search"/></svg><input id="paletteInput" type="search" autocomplete="off" placeholder="Seite, Einstellung oder Aktion suchen …" aria-controls="paletteList" aria-activedescendant=""><kbd>Esc</kbd></label>
+    <ul id="paletteList" role="listbox" aria-label="Treffer"></ul>
+  </div>
+</div>
+
 <div id="toast" role="status" aria-live="polite"></div>
 <dialog id="formDialog"><form id="entryForm" class="entry-form"><div class="dialog-header"><div><small id="dialogKicker">DATENVERWALTUNG</small><h2 id="dialogTitle">Neuer Eintrag</h2></div><button class="icon-btn" type="button" id="closeModal" aria-label="Schließen">×</button></div><div id="formFields" class="form-fields"></div><div class="dialog-actions"><button class="btn secondary" type="button" id="cancelModal">Abbrechen</button><button class="btn primary" type="submit">Speichern</button></div></form></dialog>
 <dialog id="paperlessDialog" class="paperless-dialog" aria-labelledby="paperlessHeading">
