@@ -69,7 +69,14 @@ function validate(table,v) {
  case 'readings':{
    const r=real(v.value,'Zählerstand',1e12);const scaled=Math.round(r*1000);
    if(!Number.isSafeInteger(scaled))fail('Zählerstand ist zu groß.');
-   return {meter_id:assertRef('meters',v.meter_id),date:day(v.date,'Ablesedatum'),value_milli:scaled,note:text(v.note,'Bemerkung',500,false)};
+   const swap=v.swap===true||v.swap==='1'||v.swap==='on';
+   let oldFinal=null;
+   if(swap){
+     if(v.old_final===undefined||v.old_final===null||String(v.old_final).trim()==='')fail('Bitte den Endstand des alten Zählers angeben.');
+     oldFinal=Math.round(real(v.old_final,'Endstand alter Zähler',1e12)*1000);
+     if(!Number.isSafeInteger(oldFinal))fail('Endstand alter Zähler ist zu groß.');
+   }
+   return {meter_id:assertRef('meters',v.meter_id),date:day(v.date,'Ablesedatum'),value_milli:scaled,old_final_milli:oldFinal,note:text(v.note,'Bemerkung',500,false)};
  }
  case 'tariffs':{
    const category=kind(v.kind),gas=category==='gas'?gasFactors(v):{gas_calorific_kwh_m3:null,gas_condition_factor:null};
@@ -213,6 +220,53 @@ async function runDuplicateCleanup(){
     try{writeAutomation.run(duplicateCleanupKey,JSON.stringify(duplicateCleanupLast));}
     catch(e){console.error('[Paperless-Duplikate] Laufstatus nicht gespeichert:',e.message);}
   }
+}
+const HISTORY_START='1900-01-01';
+function householdChange(v){
+ const from=day(v.valid_from,'Gültig ab');
+ if(from<=HISTORY_START)fail('Gültig ab: bitte ein echtes Datum wählen.');
+ return {household_id:assertRef('households',v.household_id),valid_from:from,
+   area_m2:real(v.area_m2,'Wohnfläche',100000),occupants:Math.floor(real(v.occupants,'Personenzahl',1000)),
+   note:text(v.note,'Bemerkung',300,false)};
+}
+/** Stammdaten des Haushalts zeigen immer die heute gültigen Werte. */
+function syncHouseholdCurrent(householdId){
+ const row=db.prepare('SELECT area_m2,occupants FROM household_changes WHERE household_id=? AND valid_from<=? ORDER BY valid_from DESC LIMIT 1')
+   .get(householdId,new Date().toISOString().slice(0,10));
+ if(row)db.prepare('UPDATE households SET area_m2=?,occupants=? WHERE id=?').run(row.area_m2,row.occupants,householdId);
+}
+function addHouseholdChange(v){
+ const clean=householdChange(v);
+ return atomic(()=>{
+   const count=db.prepare('SELECT COUNT(*) AS n FROM household_changes WHERE household_id=?').get(clean.household_id).n;
+   if(!count){
+     // Bisherige Werte als Ausgangsstand sichern, damit frühere Zeiträume unverändert bleiben.
+     const h=db.prepare('SELECT area_m2,occupants FROM households WHERE id=?').get(clean.household_id);
+     insert('household_changes',{household_id:clean.household_id,valid_from:HISTORY_START,area_m2:h.area_m2,occupants:h.occupants,note:'Ausgangswerte vor der ersten Änderung'});
+   }
+   db.prepare(`INSERT INTO household_changes(household_id,valid_from,area_m2,occupants,note) VALUES(?,?,?,?,?)
+     ON CONFLICT(household_id,valid_from) DO UPDATE SET area_m2=excluded.area_m2,occupants=excluded.occupants,note=excluded.note`)
+     .run(clean.household_id,clean.valid_from,clean.area_m2,clean.occupants,clean.note);
+   syncHouseholdCurrent(clean.household_id);
+   return db.prepare('SELECT id FROM household_changes WHERE household_id=? AND valid_from=?').get(clean.household_id,clean.valid_from).id;
+ });
+}
+function removeHouseholdChange(changeId){
+ atomic(()=>{
+   const change=db.prepare('SELECT * FROM household_changes WHERE id=?').get(changeId);
+   if(!change)fail('Nicht gefunden.',404);
+   const rows=db.prepare('SELECT * FROM household_changes WHERE household_id=? ORDER BY valid_from').all(change.household_id);
+   if(change.valid_from===HISTORY_START&&rows.length>1)fail('Die Ausgangswerte lassen sich erst löschen, wenn keine späteren Änderungen mehr erfasst sind.');
+   db.prepare('DELETE FROM household_changes WHERE id=?').run(changeId);
+   const rest=rows.filter(r=>r.id!==changeId);
+   if(rest.length===1&&rest[0].valid_from===HISTORY_START){
+     // Keine Änderung mehr übrig: zurück zu einfachen Stammdaten.
+     db.prepare('UPDATE households SET area_m2=?,occupants=? WHERE id=?').run(rest[0].area_m2,rest[0].occupants,change.household_id);
+     db.prepare('DELETE FROM household_changes WHERE id=?').run(rest[0].id);
+   }else if(change.valid_from===HISTORY_START){
+     db.prepare('UPDATE households SET area_m2=?,occupants=? WHERE id=?').run(change.area_m2,change.occupants,change.household_id);
+   }else syncHouseholdCurrent(change.household_id);
+ });
 }
 function report(year){if(!Number.isInteger(year)||year<2000||year>2200)fail('Ungültiges Abrechnungsjahr.');return yearReport(year,snapshot());}
 function attachment(invoiceId,attachmentObj){
@@ -667,7 +721,8 @@ async function handle(req,res){
        // Auch ältere Sicherungen ohne Anbieter-Abschläge bleiben wiederherstellbar.
        if(!body.tables.standing_orders)body.tables.standing_orders=[];
        if(!body.tables.provider_installments)body.tables.provider_installments=[];
-       const keys=['households','meters','readings','tariffs','invoices','payments','standing_orders','provider_installments'];
+       if(!body.tables.household_changes)body.tables.household_changes=[];
+       const keys=['households','meters','readings','tariffs','invoices','payments','standing_orders','provider_installments','household_changes'];
        for(const key of keys)if(!Array.isArray(body.tables[key])||body.tables[key].length>30000)fail('Ungültige Sicherungstabelle: '+key);
        const attachmentFiles={};
        for(const [name,data] of Object.entries(body.files)){
@@ -716,6 +771,10 @@ async function handle(req,res){
        }
        return send(res,200,{ok:true});
      }
+     if(req.method==='POST'&&p==='/api/household-changes')
+       return send(res,201,{ok:true,id:addHouseholdChange(await parseBody(req))});
+     const changeMatch=p.match(/^\/api\/household-changes\/(\d+)$/);
+     if(req.method==='DELETE'&&changeMatch){removeHouseholdChange(id(changeMatch[1]));return send(res,200,{ok:true});}
      const match=p.match(/^\/api\/(households|meters|readings|tariffs|invoices|payments|standing_orders|provider_installments)(?:\/(\d+))?$/);
      if(match){
        const table=match[1],entryId=match[2]?id(match[2]):null;
@@ -774,6 +833,12 @@ async function handle(req,res){
            return previous?.attachment_file;
          });
          if(prior){try{fs.unlinkSync(path.join(dataPath,'attachments',path.basename(prior)));}catch{}}
+         if(table==='households'){
+           // Mit Verlauf: Bearbeiten korrigiert den heute gültigen Eintrag, nicht die Vergangenheit.
+           db.prepare(`UPDATE household_changes SET area_m2=?,occupants=? WHERE id=(SELECT id FROM household_changes
+             WHERE household_id=? AND valid_from<=? ORDER BY valid_from DESC LIMIT 1)`)
+             .run(clean.area_m2,clean.occupants,entryId,new Date().toISOString().slice(0,10));
+         }
          return send(res,200,{ok:true,id:entryId});
        }
      }

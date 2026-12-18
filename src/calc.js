@@ -19,13 +19,58 @@ function readingAt(rows, day) {
   const weight = (timestamp(day)-timestamp(prev.date)) / (timestamp(next.date)-timestamp(prev.date));
   return Math.round(Number(prev.value_milli) + (Number(next.value_milli)-Number(prev.value_milli))*weight);
 }
+/** Zählerwechsel und Überläufe: Eine als Wechsel markierte Ablesung trägt den Endstand des
+ * alten Zählers (old_final_milli) und den Startstand des neuen (value_milli). Daraus wird eine
+ * durchgehende Zählerreihe, damit Verbrauch über den Wechsel hinweg korrekt summiert wird. */
+function continuousReadings(rows) {
+  let offset = 0;
+  return rows.slice().sort((a,b)=>a.date.localeCompare(b.date)).map(r=>{
+    const value = Number(r.value_milli);
+    if (r.old_final_milli !== null && r.old_final_milli !== undefined) {
+      const joined = Number(r.old_final_milli) + offset;
+      offset = joined - value;
+      return {...r, value_milli: joined};
+    }
+    return {...r, value_milli: value + offset};
+  });
+}
 function consumption(rows, start, end) {
-  const a = readingAt(rows, start), b = readingAt(rows, end);
+  const series = continuousReadings(rows);
+  const a = readingAt(series, start), b = readingAt(series, end);
   return a === null || b === null ? null : b - a;
 }
-function commonWeights(households, method) {
+const DAY_MS = 86400000;
+function addDays(day, n) { return new Date(dateMs(day)+n*DAY_MS).toISOString().slice(0,10); }
+/** Wert eines Haushalts (Fläche/Personen) an einem Tag: letzte Änderung bis dahin, sonst Stammdaten. */
+function householdValueAt(h, field, day) {
+  let found = null;
+  for (const c of h.changes||[]) if (c.valid_from <= day && (!found || c.valid_from > found.valid_from)) found = c;
+  return Number(found ? found[field] : h[field]);
+}
+/** Tagesgenauer Durchschnitt über den Abrechnungszeitraum (beide Grenzen einschließlich). */
+function householdAverage(h, field, start, end) {
+  if (!h.changes?.length || !validDate(start) || !validDate(end) || end < start) return Number(h[field]);
+  const points = [...new Set([start, ...h.changes.map(c=>c.valid_from).filter(d=>d>start&&d<=end)])].sort();
+  const total = (dateMs(end)-dateMs(start))/DAY_MS + 1;
+  let sum = 0;
+  points.forEach((from,i)=>{
+    const to = i+1 < points.length ? addDays(points[i+1],-1) : end;
+    sum += householdValueAt(h, field, from) * ((dateMs(to)-dateMs(from))/DAY_MS + 1);
+  });
+  return sum / total;
+}
+function changedWithin(households, field, start, end) {
+  return households.some(h=>(h.changes||[]).some(c=>c.valid_from>start&&c.valid_from<=end&&
+    Number(c[field])!==householdValueAt(h, field, addDays(c.valid_from,-1))));
+}
+function commonWeights(households, method, start, end) {
   return households.map(h=>[h.id,
-    method === 'area' ? Number(h.area_m2) : method === 'persons' ? Number(h.occupants) : 1]);
+    method === 'area' ? householdAverage(h,'area_m2',start,end) : method === 'persons' ? householdAverage(h,'occupants',start,end) : 1]);
+}
+function timeShareNote(households, method, start, end) {
+  const field = method === 'area' ? 'area_m2' : method === 'persons' ? 'occupants' : null;
+  if (!field || !changedWithin(households, field, start, end)) return null;
+  return (field==='area_m2'?'Wohnfläche':'Personenzahl')+' tagesgenau anteilig berücksichtigt (Änderung im Rechnungszeitraum).';
 }
 function dateMs(day){return Date.parse(day+'T00:00:00Z');}
 function monthEnd(year,month){return new Date(Date.UTC(year,month,0)).getUTCDate();}
@@ -93,7 +138,7 @@ function allocInvoice(invoice, households, meters, readings) {
     for (const m of privateMeters) {
       const r = consumption(readings.filter(x=>x.meter_id===m.id),invoice.period_start,invoice.period_end);
       if (r === null) throw new Error(`Ablesewerte fehlen für Unterzähler „${m.name}“ an den Periodengrenzen (oder zur Interpolation davor und danach).`);
-      if (r < 0) throw new Error(`Zählerstand rückläufig: ${m.name}. Zählerwechsel separat berücksichtigen.`);
+      if (r < 0) throw new Error(`Zählerstand rückläufig: ${m.name}. Bei Zählertausch oder Überlauf die Ablesung am Wechseltag als „Zählerwechsel“ erfassen.`);
       if (amounts[m.household_id] !== undefined) amounts[m.household_id] += r * Number(m.multiplier||1);
     }
     const privateTotal = Object.values(amounts).reduce((a,b)=>a+b,0);
@@ -107,7 +152,9 @@ function allocInvoice(invoice, households, meters, readings) {
       if (total < privateTotal - 0.000001) throw new Error('Summe der Unterzähler ist größer als Hauptzählerverbrauch.');
       const residual = Math.max(0, total-privateTotal);
       if (residual > 0) {
-        const common = commonWeights(active,invoice.common_key||'area');
+        const common = commonWeights(active,invoice.common_key||'area',invoice.period_start,invoice.period_end);
+        const shareNote = timeShareNote(active,invoice.common_key||'area',invoice.period_start,invoice.period_end);
+        if (shareNote) notes.push('Gemeinschaftsverbrauch: '+shareNote);
         const sum = common.reduce((s,[,w])=>s+w,0);
         if (sum <= 0) throw new Error('Gemeinschaftsverbrauch kann nicht verteilt werden (fehlende Flächen/Personen).');
         for (const [id,w] of common) amounts[id] += residual * w/sum;
@@ -142,7 +189,9 @@ function allocInvoice(invoice, households, meters, readings) {
     const custom = JSON.parse(invoice.custom_weights||'{}');
     weights = active.map(h=>[h.id, Number(custom[h.id]||0)]);
   } else {
-    weights = commonWeights(active, invoice.distribution);
+    weights = commonWeights(active, invoice.distribution, invoice.period_start, invoice.period_end);
+    const shareNote = timeShareNote(active, invoice.distribution, invoice.period_start, invoice.period_end);
+    if (shareNote) notes.push(shareNote);
   }
   if (weights.reduce((s,[,w])=>s+w,0) <= 0) throw new Error('Die Umlage hat keine positiven Gewichte.');
   return { shares:splitCents(invoice.amount_cents,weights), notes, method:invoice.distribution,gas:gasDetails };
@@ -180,7 +229,8 @@ function monthlyContractInvoices(year,tariffs=[],manualInvoices=[]){
   }
   return {invoices:output,suppressed};
 }
-function yearReport(year, { households, meters, readings, invoices, payments, standing_orders=[], tariffs=[], provider_installments=[] },today=new Date().toISOString().slice(0,10)) {
+function yearReport(year, { households:baseHouseholds, meters, readings, invoices, payments, standing_orders=[], tariffs=[], provider_installments=[], household_changes=[] },today=new Date().toISOString().slice(0,10)) {
+  const households = baseHouseholds.map(h=>({...h, changes: household_changes.filter(c=>Number(c.household_id)===Number(h.id))}));
   const hh = households.filter(h=>h.active || invoices.some(i=>i.household_id===h.id) || payments.some(p=>p.household_id===h.id));
   const generated=monthlyContractInvoices(year,tariffs,invoices);
   const result = { year, households:hh.map(h=>({id:h.id,name:h.name,area_m2:h.area_m2,occupants:h.occupants,cost_cents:0,paid_cents:0,balance_cents:0,by_kind:{}})), invoices:[], warnings:[], totals:{cost_cents:0,paid_cents:0,balance_cents:0}, kinds:{} };
@@ -226,4 +276,4 @@ function forecast(report, { priceGrowth = 3, consumptionGrowth = 0 } = {}) {
     return {year:report.year+n,total_cents:Math.round(report.totals.cost_cents*factor),households:report.households.map(h=>({id:h.id,name:h.name,cost_cents:Math.round(h.cost_cents*factor)}))};
   }) }))};
 }
-module.exports={ validDate, readingAt, consumption, commonWeights, standingOrderEntries, providerInstallmentEntries, monthlyContractInvoices, contractAlerts, allocInvoice, yearReport, forecast };
+module.exports={ validDate, readingAt, continuousReadings, consumption, householdValueAt, householdAverage, commonWeights, standingOrderEntries, providerInstallmentEntries, monthlyContractInvoices, contractAlerts, allocInvoice, yearReport, forecast };
