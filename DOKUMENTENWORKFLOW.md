@@ -27,6 +27,8 @@ Unter **Dokumente aufräumen** zeigt HOM bei aktivierter Automatik die Zahl der 
 
 Die KI bewertet bei jeder Prüfung, ob ein Dokument wichtig ist. Wichtig sind Rechnungen, Verträge, Versicherungen, Bank, Behörden, Steuern, Gesundheit, Arbeit, Schule und alles mit Alltagsbezug. Als unwichtig gelten Grundrisse, Baupläne und Zeichnungen, Tabellen oder Listen ohne Anschreiben, Seiten ohne wesentlichen Inhalt und Werbung. HOM übernimmt die Einstufung „unwichtig“ nur, wenn die KI sich sicher ist, das Dokument keine Rechnung, kein Vertrag, keine Versicherung, kein Bescheid und keine Mahnung ist und weder Aufgabe, Zahlung noch Kündigung erkannt wurde. Lange Dokumente gelten nur als unwichtig, wenn jeder Abschnitt so eingestuft wurde.
 
+Bei Dokumenten mit mehr als acht Abschnitten (rund 42.000 Zeichen) liest die KI nur Anfang, Ende und alle Abschnitte mit Stichwörtern wie Rechnung, Frist, Kündigung, Vertrag, Zahlung, Versicherung oder Bescheid. HOM kennzeichnet sie als „Nur teilweise geprüft“ und verschiebt sie nie automatisch in den Papierkorb.
+
 Als nicht relevant markierte Dokumente (von Hand, über ein Lernmuster oder durch die KI) verschiebt HOM in den **Paperless-Papierkorb**, nie endgültig. „Doch relevant“ holt sie zurück. Dokumente mit bestätigter Zahlung oder mit einer HOM-Ausgabe verknüpft bleiben in Paperless. Voraussetzung ist dieselbe Freigabe wie für Duplikate (`HOM_PAPERLESS_DUPLICATE_TRASH=1`); mit `HOM_PAPERLESS_IRRELEVANT_TRASH=0` lässt sich nur dieser Teil abschalten. Paperless leert den Papierkorb nach der dort eingestellten Frist (Standard 30 Tage); danach ist ein Zurückholen nicht mehr möglich.
 
 ## Auf dem NAS einrichten

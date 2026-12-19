@@ -466,6 +466,11 @@ function validate(raw,content,today) {
   return {data,actions,payment,issues:[...issues]};
 }
 
+// Datensammlungen mit Dutzenden Abschnitten würden die PS4 stundenlang belegen. Ab dieser Länge liest die KI nur
+// Anfang, Ende und jeden Abschnitt mit einem Stichwort zu Geld, Verträgen, Fristen oder Behörden.
+const FULL_SECTIONS=8;
+const importantText=/rechnung|mahnung|zahlung|zahlbar|überweis|lastschrift|fällig|frist|kündig|vertrag|vereinbarung|versicherung|bescheid|widerspruch|einspruch|steuer|beitrag|gebühr|forderung|konto|\biban\b|bitte\s|spätestens|\b(?:invoice|payment|contract|due date)\b/i;
+
 async function analyzeDocument(garlic,document,prompts,today,mayContinue=()=>true,cache=null,requestPriority=0) {
   document={...document,content:squeeze(document.content)};
   const {content}=document;
@@ -485,9 +490,13 @@ async function analyzeDocument(garlic,document,prompts,today,mayContinue=()=>tru
   const step=limit-800;
   const total=1+Math.ceil((content.length-limit)/step);
   const sections=[];
-  for (let index=0;index<total;index++) {
+  const partAt=index=>content.slice(index*step,index*step+limit);
+  const selected=Array.from({length:total},(_,index)=>index)
+    .filter(index=>total<=FULL_SECTIONS||index===0||index===total-1||importantText.test(partAt(index).normalize('NFKC')));
+  const partial=selected.length<total;
+  for (const index of selected) {
     if (cache?.beforePart&&!await cache.beforePart(index)||!mayContinue()) return null;
-    const part=content.slice(index*step,index*step+limit);
+    const part=partAt(index);
     let result=cache?.get(index);
     if(!result){
       const raw=await garlic.analyze({...document,content:part},prompts,{number:index+1,total},requestPriority);
@@ -511,7 +520,8 @@ async function analyzeDocument(garlic,document,prompts,today,mayContinue=()=>tru
   }
   const data={...primary.data};
   // Ein langes Dokument ist nur unwichtig, wenn jeder Abschnitt einzeln als unwichtig erkannt wurde.
-  const unimportant=sections.every(section=>section.data.relevance?.unimportant)&&!candidate&&!deadlines.size;
+  // Nur teilweise gelesene Dokumente kommen nie automatisch in den Papierkorb.
+  const unimportant=!partial&&sections.every(section=>section.data.relevance?.unimportant)&&!candidate&&!deadlines.size;
   data.relevance=primary.data.relevance?{...primary.data.relevance,unimportant}:null;
   if (data.type==='invoice') {
     data.invoice_facts={};
@@ -525,6 +535,11 @@ async function analyzeDocument(garlic,document,prompts,today,mayContinue=()=>tru
     assessment:dates.size>1?'Mehrere mögliche Kündigungstermine im Dokument gefunden. Klauseln und Vertragsstand gemeinsam prüfen.':candidate.assessment
   };
   if (deadlines.size) data.section_deadlines=[...deadlines.values()].sort((a,b)=>a.due.localeCompare(b.due));
+  if (partial) {
+    data.partial_review={checked:selected.length,total};
+    return {data,actions:[],payment:null,issues:['Nur teilweise geprüft: '+selected.length+' von '+total+
+      ' Abschnitten gelesen (Anfang, Ende und Stellen mit wichtigen Stichwörtern). Bei Bedarf das vollständige Dokument ansehen.']};
+  }
   return {data,actions:[],payment:null,issues:['Langes Dokument abschnittsweise geprüft. Ergebnisse anhand des vollständigen Dokuments bestätigen.']};
 }
 

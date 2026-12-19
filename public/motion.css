@@ -1,0 +1,55 @@
+/* =====================================================================
+   Bewegung. Alles steht in einer Media-Query: Wer am Gerät „Bewegung
+   reduzieren“ eingestellt hat, sieht keine Animationen.
+   .enter setzt app.js nur beim Seitenwechsel (playEnter), nicht beim
+   laufenden Nachladen, sonst würde die Seite ständig zappeln.
+   ===================================================================== */
+@media screen and (prefers-reduced-motion:no-preference){
+  /* Seitenwechsel: Inhalte steigen kurz gestaffelt auf */
+  .enter>*,.enter :is(.stat-grid,.dashboard-grid,.dash-top)>*{animation:rise .38s cubic-bezier(.2,.7,.2,1) backwards}
+  .enter>:nth-child(2),.enter :is(.stat-grid,.dashboard-grid,.dash-top)>:nth-child(2){animation-delay:.05s}
+  .enter>:nth-child(3),.enter :is(.stat-grid,.dashboard-grid,.dash-top)>:nth-child(3){animation-delay:.1s}
+  .enter>:nth-child(n+4),.enter :is(.stat-grid,.dashboard-grid,.dash-top)>:nth-child(n+4){animation-delay:.15s}
+
+  /* Balken wachsen beim Öffnen der Seite */
+  .enter :is(.hero-meter .track i,.ki-bar i,.meter-track>*){transform-origin:left;animation:grow-x .7s .15s cubic-bezier(.2,.7,.2,1) backwards}
+  .enter .bar-column .bar{transform-origin:bottom;animation:grow-y .55s .15s cubic-bezier(.2,.7,.2,1) backwards}
+  .enter .bar-column:nth-child(2) .bar{animation-delay:.19s}
+  .enter .bar-column:nth-child(3) .bar{animation-delay:.23s}
+  .enter .bar-column:nth-child(4) .bar{animation-delay:.27s}
+  .enter .bar-column:nth-child(n+5) .bar{animation-delay:.31s}
+
+  /* Menüs, Dialoge, Suche und mobiles Menü */
+  .dd-menu:not([hidden]){transform-origin:top;animation:drop .16s ease-out}
+  .dd-menu.sheet-menu:not([hidden]){animation-name:rise}
+  dialog[open]{animation:pop .22s cubic-bezier(.2,.8,.2,1)}
+  dialog[open]::backdrop,:is(.palette-shade,.sheet-shade):not([hidden]){animation:fade .18s ease-out}
+  .palette-shade:not([hidden]) .palette{animation:pop .2s cubic-bezier(.2,.8,.2,1)}
+  .sheet-shade:not([hidden]) .sheet{animation:slide-up .26s cubic-bezier(.2,.8,.2,1)}
+  .chev{transition:transform .18s ease}
+  [aria-expanded="true"]>.chev{transform:rotate(180deg)}
+
+  /* Rückmeldung bei Berührung und Klick */
+  .btn,.tool-btn,.search-btn,.nav-tab,.avatar,.icon-btn,.swatch,.post-tab,.inbox-list button,.dd-menu>button,.subnav button,.post-task-row,button.stat{
+    transition:background-color .16s ease,border-color .16s ease,color .16s ease,box-shadow .16s ease,transform .12s ease}
+  :is(.btn,.tool-btn,.search-btn,.avatar,.icon-btn,.swatch,.post-tab):active:not(:disabled){transform:scale(.96)}
+  #shortcuts>button:active .symbol{transform:scale(.88)}
+  #shortcuts .symbol{transition:transform .12s ease}
+  @media (hover:hover){
+    button.stat:hover{transform:translateY(-2px)}
+    .inbox-list button:hover .ic{transform:scale(1.07)}
+    .inbox-list .ic{transition:transform .16s ease}
+  }
+
+  /* Farbschema: weicher Übergang statt Sprung */
+  body,.topnav,.card{transition:background-color .25s ease,border-color .25s ease}
+
+  .update-badge:not([hidden]){animation:pop .3s cubic-bezier(.2,.8,.2,1)}
+}
+@keyframes rise{from{opacity:0;transform:translateY(10px)}}
+@keyframes fade{from{opacity:0}}
+@keyframes pop{from{opacity:0;transform:scale(.97) translateY(6px)}}
+@keyframes drop{from{opacity:0;transform:translateY(-6px)}}
+@keyframes slide-up{from{transform:translateY(100%)}}
+@keyframes grow-x{from{transform:scaleX(0)}}
+@keyframes grow-y{from{transform:scaleY(0)}}
