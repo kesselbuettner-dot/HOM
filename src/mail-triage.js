@@ -88,7 +88,7 @@ function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,p
   const ready=garlic.ready&&Boolean(user&&secretFile);
   let running=null,timer=null,backlogTimer=null,lastError=null,lastRun=null,fullSince=0;
   let inboxValidity=null;
-  let lastMaintenance=-Infinity,maintenanceError=null;
+  let lastMaintenance=-Infinity,maintenanceError=null,deliveryError=null;
   let seenPromotions=null,fastMoved=0;
   const checkedUids=new Set();
   db.exec("CREATE TABLE IF NOT EXISTS mail_triage (account TEXT NOT NULL, message_id TEXT NOT NULL, state TEXT NOT NULL, "+
@@ -361,6 +361,12 @@ function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,p
             }catch{maintenanceError=stage;}
             stage='Der Gmail-Posteingang konnte nicht vollständig geprüft werden.';
           }
+          // Paketmeldungen bei jedem Lauf ablegen, vor den Regeln. Ein Fehler hält die Regeln nicht auf.
+          deliveryError=null;
+          if(tidyInbox){
+            try{await deliveryCleanup.archiveInbox(client,mailboxes);}
+            catch{deliveryError='Paketmeldungen konnten nicht aus dem Posteingang verschoben werden.';}
+          }
           await mailRules.sync(client,mailboxes,garlic,{fullSince});
           if(!mailRules.status().progress?.remaining)fullSince=0;
           lastError=null;
@@ -411,7 +417,7 @@ function createMailTriage({db,garlic,config=process.env,clock=Date.now,connect,p
     const candidates=mode==='preview'?db.prepare("SELECT p.subject FROM mail_triage_preview p JOIN mail_triage t "+
       "ON t.account=p.account AND t.message_id=p.message_id WHERE p.account=? AND t.state='candidate' ORDER BY t.changed_at DESC LIMIT 10")
       .all(account).map(row=>row.subject):[];
-    return {mailRules:{...mailRules.status(),ai:garlic.activity?.()??null},mode:activated?mode:'off',ready,automatic,running:Boolean(running),lastRun,lastError:lastError||(mailRules.status().rules.enabled?maintenanceError:null),counts,candidates,folder:QUARANTINE,
+    return {mailRules:{...mailRules.status(),ai:garlic.activity?.()??null},mode:activated?mode:'off',ready,automatic,running:Boolean(running),lastRun,lastError:lastError||(mailRules.status().rules.enabled?maintenanceError||deliveryError:null),counts,candidates,folder:QUARANTINE,
       inboxPromotions:seenPromotions,fastMoved,inboxCleanup:mode==='quarantine'&&inboxCleanup,
       inboxCleanupAvailable:mode==='quarantine'&&ready,deliveryInbox:deliveryCleanup?.inboxStatus()??null,
       couponLabel:includeCoupons&&mode==='quarantine'?COUPON:null,archiveCleanup:archiveCleanup?.status()??null,
