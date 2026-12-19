@@ -846,7 +846,41 @@ async function refreshDuplicateProgress(target){
   if(target.isConnected)setTimeout(()=>void refreshDuplicateProgress(target),4000);
 }
 
+// Animationen laufen nur beim Öffnen einer Seite. Laufendes Nachladen derselben Seite bleibt ruhig.
+let enteredView=null,enterTimer;
+function playEnter(){
+  if(enteredView===view||!root.classList)return false;
+  enteredView=view;
+  clearTimeout(enterTimer);
+  root.classList.remove('enter');
+  void root.offsetWidth;
+  root.classList.add('enter');
+  enterTimer=setTimeout(()=>root.classList.remove('enter'),1100);
+  return true;
+}
+// Zählt Beträge kurz hoch. Im Quelltext steht immer der richtige Wert, auch wenn keine Animation läuft.
+function countUp(node){
+  const final=node.textContent,match=final.match(/\d[\d.]*(?:,\d+)?/);
+  if(node.children.length||!match)return;
+  const decimals=(match[0].split(',')[1]||'').length,target=Number(match[0].replace(/\./g,'').replace(',','.'));
+  if(!target)return;
+  const format=new Intl.NumberFormat('de-DE',{minimumFractionDigits:decimals,maximumFractionDigits:decimals});
+  let start,done=false;
+  // Zeichnet der Browser kaum Bilder, darf kein Zwischenwert stehen bleiben.
+  setTimeout(()=>{done=true;node.textContent=final;},800);
+  const step=now=>{
+    if(done)return;
+    start??=now;
+    const t=Math.min(1,(now-start)/650);
+    if(t===1){node.textContent=final;return;}
+    node.textContent=final.slice(0,match.index)+format.format(target*(1-(1-t)**3))+final.slice(match.index+match[0].length);
+    requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
 function render(){
+  const entered=playEnter();
   if(view!=='settings'){clearTimeout(webUpdateTimer);++webUpdateRequest;}
   if(view==='post'){renderPost();return;}
   closePost();
@@ -854,6 +888,8 @@ function render(){
   if(view==='myTasks'&&account?.role==='user'){renderMemberTasks();return;}
   if(view==='ki'&&isAdmin()){renderKiQueue();return;}
   root.innerHTML=({dashboard,households,meters,tariffs,invoices,payments,report:reportPage,forecast:forecastPage,backup:backupPage,users:usersPage,settings:settingsPage,profile:profilePage}[view]||dashboard)();
+  if(entered&&view==='dashboard'&&matchMedia('(prefers-reduced-motion:no-preference)').matches)
+    root.querySelectorAll('.stat-value').forEach(countUp);
   if(typeof loadSmart==='function'){
     const head=root.querySelector('.page-head');
     const slot=name=>root.querySelector('[data-slot="'+name+'"]');

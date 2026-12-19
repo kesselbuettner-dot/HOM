@@ -391,3 +391,23 @@ test('Update-Zeichen in der Leiste: nur für Admins bei verfügbarem oder laufen
  assert.equal(run("setUpdateBadge({configured:true,operation:{phase:'done'}})").hidden,true);
  assert.equal(run("account={role:'user'};setUpdateBadge({configured:true,available:true})").hidden,true);
 });
+
+test('Seitenanimation läuft nur beim Seitenwechsel, Beträge enden auf dem genauen Wert',()=>{
+ const ctx=pageRender();
+ const run=code=>vm.runInContext(code,ctx);
+ run(`var log=[];root.classList={add:()=>log.push('an'),remove:()=>{}};var setTimeout=()=>1,clearTimeout=()=>{};`);
+ assert.deepEqual([run('playEnter()'),run('playEnter()')],[true,false]);
+ run("view='invoices'");assert.equal(run('playEnter()'),true);
+ assert.equal(run('log.length'),2);
+ run(`var frames=[];var requestAnimationFrame=f=>frames.push(f);var node={children:[],textContent:'-1.234,56 €'};countUp(node);`);
+ assert.equal(run('node.textContent'),'-1.234,56 €','ohne laufende Animation bleibt der Wert stehen');
+ run('frames.shift()(0)');assert.equal(run('node.textContent'),'-0,00 €');
+ run('frames.shift()(300)');assert.match(run('node.textContent'),/^-1\.\d{3},\d\d €$/);
+ run('frames.shift()(700)');assert.equal(run('node.textContent'),'-1.234,56 €');
+ assert.equal(run('frames.length'),0);
+ run(`var late;setTimeout=f=>{late=f;return 1;};countUp(node);`);
+ run('frames.shift()(0)');run('late()');run('frames.shift()(50)');
+ assert.equal(run('node.textContent'),'-1.234,56 €','ohne weitere Bilder steht nach der Frist der richtige Betrag');
+ const css=fs.readFileSync(path.join(__dirname,'..','public','motion.css'),'utf8');
+ assert.match(css,/prefers-reduced-motion:no-preference/);
+});
