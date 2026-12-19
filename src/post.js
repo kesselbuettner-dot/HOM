@@ -142,6 +142,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
     if (!db.prepare('PRAGMA table_info(post_irrelevant)').all().some(column=>column.name===name))
       db.exec('ALTER TABLE post_irrelevant ADD COLUMN '+name+' '+definition);
   const irrelevantRow=db.prepare('SELECT reason,actor,at,learned,closed_tasks,trash,trash_note,trash_at FROM post_irrelevant WHERE scope=? AND document_id=?');
+  const keptByPerson=db.prepare("SELECT 1 FROM post_events WHERE scope=? AND document_id=? AND event='marked_relevant' LIMIT 1");
   const trashedRow=db.prepare("SELECT d.* FROM post_irrelevant i JOIN post_documents d ON d.scope=i.scope AND d.id=i.document_id WHERE i.scope=? AND i.document_id=? AND i.trash='trashed'");
   // Marks a document as not relevant: open tasks are closed (and remembered for an undo),
   // pending proposals dropped and the review decision no longer requested.
@@ -355,7 +356,8 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
     const learnedReason=!irrelevant&&!issues.length&&learning.irrelevant(s,doc,result.data);
     if (learnedReason) {markIrrelevant(row,learnedReason,'HOM-Lernmuster',true);irrelevant=irrelevantRow.get(s,row.id);}
     // Die KI stuft das Dokument sicher als unwichtig ein (Grundriss, nackte Tabelle, ohne Inhalt, Werbung).
-    if (!irrelevant&&result.data.relevance?.unimportant&&!row.paid_at&&!hasHomLink(row.id)&&
+    // Hat jemand das Dokument schon einmal als „Doch relevant“ zurückgeholt, gilt das dauerhaft.
+    if (!irrelevant&&result.data.relevance?.unimportant&&!keptByPerson.get(s,row.id)&&!row.paid_at&&!hasHomLink(row.id)&&
         !tasks.some(task=>task.custom||task.status!=='done')) {
       markIrrelevant(row,'content','KI-Bewertung');
       irrelevant=irrelevantRow.get(s,row.id);
@@ -450,7 +452,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
         return;
       }
       const reviewPrompts=prompts(),reviewDate=today();
-      const cacheKey=hash({digest,prompts:reviewPrompts,date:reviewDate,model:garlic.model,version:6,ruleKey});
+      const cacheKey=hash({digest,prompts:reviewPrompts,date:reviewDate,model:garlic.model,version:7,ruleKey});
       db.prepare('DELETE FROM post_analysis_parts WHERE scope=? AND document_id=? AND cache_key<>?').run(row.scope,row.id,cacheKey);
       track(null,row.id,'Vollständigen Dokumentinhalt prüfen');
       const local=row.review_priority!==2&&!row.payment&&!row.paid_at&&(quickReview(input,reviewDate)||expenses?.recurring(row.scope,raw,reviewDate));
@@ -611,10 +613,12 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
   }
 
   // Als nicht relevant markierte Dokumente in den Paperless-Papierkorb legen (wiederherstellbar).
+  // Scheitert das Zurückholen, legt HOM nichts mehr in den Papierkorb, bis es wieder einmal geklappt hat.
+  const restoreBlocked=()=>db.prepare("SELECT value FROM settings WHERE key='paperless_restore_failed'").get()?.value||null;
   let trashing=null;
   function trashIrrelevant() {
     if (trashing) return trashing;
-    if (!paperless.irrelevantTrashEnabled||!approved()||!scope()) return Promise.resolve();
+    if (!paperless.irrelevantTrashEnabled||restoreBlocked()||!approved()||!scope()) return Promise.resolve();
     const s=scope();
     trashing=(async()=>{
       const rows=db.prepare("SELECT d.* FROM post_irrelevant i JOIN post_documents d ON d.scope=i.scope AND d.id=i.document_id "+
@@ -646,8 +650,14 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
     } catch (err) {
       // Bereits von Hand zurückgeholt? Dann ist es wieder lesbar.
       try {await paperless.workflowDocument(row.id);}
-      catch {throw error('Das Dokument ist nicht mehr im Paperless-Papierkorb und lässt sich nicht zurückholen.',409);}
+      catch {
+        const cause=err.message||'Unbekannter Fehler.';
+        db.prepare("INSERT INTO settings(key,value) VALUES('paperless_restore_failed',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(cause);
+        throw error('Zurückholen fehlgeschlagen: '+cause+' Im Papierkorb von Paperless lässt es sich weiterhin direkt wiederherstellen, solange die Frist läuft. '+
+          'HOM verschiebt bis zu einem erfolgreichen Zurückholen nichts mehr in den Papierkorb.',409);
+      }
     }
+    db.prepare("DELETE FROM settings WHERE key='paperless_restore_failed'").run();
     db.prepare("UPDATE post_irrelevant SET trash='restored',trash_note=NULL,trash_at=NULL WHERE scope=? AND document_id=?").run(row.scope,row.id);
     event(row.scope,row.id,'HOME','paperless_restored');
   }
@@ -1496,7 +1506,8 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
       await trashIrrelevant().catch(()=>{});
       const state=irrelevantRow.get(s,id);
       notice=(notice||'Als nicht relevant markiert.')+(state?.trash==='trashed'?' In den Paperless-Papierkorb verschoben.':
-        state?.trash==='kept'?' Bleibt in Paperless: '+state.trash_note:' Wird beim nächsten Lauf in den Paperless-Papierkorb verschoben.');
+        state?.trash==='kept'?' Bleibt in Paperless: '+state.trash_note:
+        restoreBlocked()?' Bleibt vorerst in Paperless, weil das Zurückholen aus dem Papierkorb zuletzt fehlschlug.':' Wird beim nächsten Lauf in den Paperless-Papierkorb verschoben.');
     }
     if (body.action==='relevant'&&inTrash) notice=(notice||'Wieder als relevant markiert.')+' Aus dem Paperless-Papierkorb zurückgeholt.';
     return notice?{ok:true,notice}:{ok:true};

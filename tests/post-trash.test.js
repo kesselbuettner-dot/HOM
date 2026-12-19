@@ -7,7 +7,7 @@ const {createDocumentRouting}=require('../src/document-routing');
 const {validate}=require('../src/garlic');
 
 // Paperless mit Papierkorb: DELETE verschiebt, restore holt zurück.
-function fixture(t,{trash=true,answer}={}){
+function fixture(t,{trash=true,answer,restoreError=()=>null}={}){
   const db=new DatabaseSync(':memory:');
   t.after(()=>db.close());
   db.exec(`CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT);
@@ -27,7 +27,7 @@ function fixture(t,{trash=true,answer}={}){
       workflowDocument:async id=>{if(!docs.has(id))throw missing();return {...docs.get(id)};},applyInvoiceMetadata:async d=>d,applyDocumentTitle:async d=>d,
       irrelevantTrashEnabled:trash,
       async trashDocument(id){calls.push(['trash',id]);if(!docs.has(id))throw missing();bin.set(id,docs.get(id));docs.delete(id);},
-      async restoreDocument(id){calls.push(['restore',id]);if(!bin.has(id))throw Object.assign(new Error('weg'),{status:400});docs.set(id,bin.get(id));bin.delete(id);}},
+      async restoreDocument(id){calls.push(['restore',id]);if(restoreError())throw Object.assign(new Error(restoreError()),{status:502});if(!bin.has(id))throw Object.assign(new Error('weg'),{status:400});docs.set(id,bin.get(id));bin.delete(id);}},
     garlic:{ready:true,model:'fixture',async analyze(raw){
       return answer?answer(raw):{type:'correspondence',confidence:'high',sender:'Feuerwehrverein Holzhausen',recipient:null,
         invoice_number:null,invoice_date:null,action_required:false,summary:'Vereinsinfo',payment_recipient:null,
@@ -120,4 +120,49 @@ test('KI-Bewertung: nur sichere, aufgabenlose Pläne/Tabellen gelten als unwicht
   assert.equal(rate({confidence:'low',relevance:{important:false,category:'plan',reason:'x'}}).unimportant,false);
   assert.equal(rate({relevance:{important:false,category:'everyday',reason:'x'}}).unimportant,false);
   assert.equal(rate({}),null,'ältere Antworten ohne Bewertung bleiben gültig');
+});
+
+test('Schreiben und Geschäftsunterlagen sortiert die KI nie selbst aus',()=>{
+  const rate=(extra,content='Grundriss')=>validate({type:'information',confidence:'high',action_required:false,summary:'Unterlage',sender:null,
+    recipient:null,invoice_number:null,payment_recipient:null,invoice_date:null,actions:[],payment:null,
+    relevance:{important:false,category:'plan',reason:'Plan'},...extra},content,'2026-12-19').data.relevance.unimportant;
+  assert.equal(rate({}),true);
+  assert.equal(rate({type:'correspondence'}),false);
+  assert.equal(rate({type:'other'}),false);
+  assert.equal(rate({type:'other',relevance:{important:false,category:'empty',reason:'Leer'}},''),true);
+  for(const text of ['Lieferschein AU448965','ANGEBOT Nr. 160205','Auftragsbestätigung 538','Protokoll Baubesprechung','Kreditunterlage'])
+    assert.equal(rate({},text),false,text);
+  assert.equal(rate({summary:'Lieferschein für ein Set'}),false);
+});
+
+test('„Doch relevant“ gilt dauerhaft, auch nach einer neuen KI-Prüfung',async t=>{
+  const plan={type:'information',confidence:'high',sender:null,recipient:null,invoice_number:null,invoice_date:null,action_required:false,
+    summary:'Grundriss',payment_recipient:null,payment_status:'unknown',actions:[],payment:null,relevance:{important:false,category:'plan',reason:'Plan'}};
+  const {workflow,add,db,docs,calls}=fixture(t,{answer:()=>plan});
+  await add(61,'Grundriss Keller');
+  assert.deepEqual(calls,[['trash',61]]);
+  await workflow.change(61,{action:'relevant'},'Eric');
+  docs.get(61).content='Grundriss Keller, neue Fassung';
+  db.prepare("UPDATE post_documents SET review='queued',digest=NULL WHERE id=61").run();
+  await workflow.sync(true);
+  const doc=await workflow.detail(61);
+  assert.equal(doc.analysis.relevance.unimportant,true);
+  assert.equal(doc.irrelevant,null);
+  assert.deepEqual(calls,[['trash',61],['restore',61]]);
+});
+
+test('Scheitert das Zurückholen, nennt HOM den Grund und verschiebt nichts mehr',async t=>{
+  let refuse=true;
+  const {workflow,add,calls}=fixture(t,{restoreError:()=>refuse&&'Paperless verweigert dem HOM-Dienstkonto den Schreibzugriff (HTTP 403).'});
+  await add(71);await add(72);
+  await workflow.change(71,{action:'irrelevant',reason:'info'},'Eric');
+  await assert.rejects(workflow.change(71,{action:'relevant'},'Eric'),{status:409,message:/HTTP 403/});
+  const second=await workflow.change(72,{action:'irrelevant',reason:'info'},'Eric');
+  assert.match(second.notice,/Bleibt vorerst in Paperless/);
+  await workflow.sync(true);
+  assert.equal(calls.filter(call=>call[0]==='trash').length,1);
+  refuse=false;
+  await workflow.change(71,{action:'relevant'},'Eric');
+  await workflow.sync(true);
+  assert.equal(calls.filter(call=>call[0]==='trash').length,2,'nach erfolgreichem Zurückholen geht es weiter');
 });
