@@ -44,7 +44,7 @@ Als nicht relevant markierte Dokumente (von Hand, über ein Lernmuster oder durc
 | `HOM_GARLIC_API_KEY` | Lokaler Garlic-API-Schlüssel |
 | `HOM_GARLIC_MODEL` | Standard `Qwen3.5-9B`, bei Bedarf exakte API-Modell-ID eintragen |
 | `HOM_POST_INTERVAL_SECONDS` | Standard 60 Sekunden |
-| `HOM_GARLIC_TIMEOUT_MS` | Standard 90.000 Millisekunden |
+| `HOM_GARLIC_TIMEOUT_MS` | Optional, wirkt nur auf Mails (180.000 bis 290.000 Millisekunden). Dokumente und Entwürfe haben fest 290.000 |
 
 Paperless-Token und Garlic-Schlüssel bleiben serverseitig in der lokalen Konfiguration. Verwendet HTTPS mit vertrauenswürdigem Zertifikat, falls der jeweilige Dienst es anbietet. Für Garlic über HTTP die PS4 auf einem geschützten LAN halten und den Zugriff auf den benötigten NAS-Dienst beschränken. `HOM_GARLIC_URL` akzeptiert private IPv4-Adressen, Loopback und interne einteilige Hostnamen.
 

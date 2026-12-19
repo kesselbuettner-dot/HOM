@@ -12,8 +12,12 @@ const footerStart=/\n[^\S\n]*(?:impressum|datenschutz(?:erklärung|hinweise)?|re
 const paymentBlurb=/\b(?:(?:kauf|kaufen|zahlung|zahlen|bezahlen|bestellen)\s+(?:bequem\s+)?(?:auf|per)\s+rechnung|(?:auf|per)\s+rechnung\s+(?:kaufen|bestellen|zahlen|bezahlen|einkaufen)|zahlungs(?:arten|methoden|möglichkeiten)|ratenzahlung)\b/gi;
 const protectedText=(subject,text)=>protectedContent.test(String(subject||'')+'\n'+String(text||'').split(footerStart)[0].replace(paymentBlurb,' '));
 const RETRYABLE=new Set(['garlic_timeout','invalid_response']);
+const aiKinds=['advertising','newsletter','social'];
 const normalize=value=>String(value||'').normalize('NFKC').toLowerCase();
-const mailExcerpt=text=>text.length<=6000?text:text.slice(0,4500)+'\n[Auszug gekürzt]\n'+text.slice(-1500);
+// Anfang und Ende genügen zum Einordnen. Das Einlesen langer Texte dauert auf der PS4 über eine Minute je Mail;
+// die Schutzprüfung auf Rechnungen, Verträge und Codes läuft weiterhin über den vollständigen Text.
+const EXCERPT=2400;
+const mailExcerpt=text=>text.length<=EXCERPT?text:text.slice(0,1800)+'\n[Auszug gekürzt]\n'+text.slice(-600);
 const hasTrackingNumber=full=>[...full.matchAll(/\b(?:sendungsnummer|paketnummer|tracking(?:nummer| number| code)?|shipment number)(?:\s*[:#]\s*|\s+)([A-Z0-9-]{6,40})\b/gi)]
   .some(match=>/\d/.test(match[1]));
 function defaults(){
@@ -68,6 +72,10 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
   // (Infinity once checked). Only valid for one INBOX UIDVALIDITY and one set of rules.
   const settled=new Map();
   let settledValidity=null;
+  // Wiederholt gescheiterte Mails warten länger (10 Minuten, 1 Stunde, dann 1 Tag).
+  const failed=new Map();
+  // Scheitert ein Stapel, prüft HOM einen Tag lang einzeln, statt jeden Stapel doppelt zu bezahlen.
+  let singleUntil=0;
   const isProtected=message=>protectedCorrespondence(message)||['\\Flagged','\\Answered','\\Draft','\\Deleted'].some(flag=>message.flags?.has(flag))||
     message.labels?.has('\\Important')||message.labels?.has('Paperless-importiert');
   function status(){
@@ -94,6 +102,11 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
     // Negative timestamps are deferred attempts, not completed checks.
     const settle=(message,until)=>{if(!fullSince)settled.set(message.uid,until);};
     const retry=(message,at=clock()+600000,category=null)=>{remember.run(account,message.emailId,-at,category);settle(message,at);};
+    const retryFailed=message=>{
+      const attempts=(failed.get(message.emailId)||0)+1;
+      failed.set(message.emailId,attempts);
+      retry(message,clock()+[600000,3600000,DAY][Math.min(attempts,3)-1]);
+    };
     const trackingNumber=hasTrackingNumber;
     const candidates=[];
     let successes=0,failures=0,lastFailure=null;
@@ -149,7 +162,7 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
             db.prepare('INSERT INTO mail_rule_moves(account,message_id,moved_at,category,verified) VALUES(?,?,?,?,1) ON CONFLICT(account,message_id) DO UPDATE SET moved_at=excluded.moved_at,category=excluded.category,verified=1').run(account,message.emailId,clock(),category);
             progress.moved++;
           }
-        }else if(['advertising','newsletter','social'].includes(category)&&
+        }else if(aiKinds.includes(category)&&
           !(rule.keepCodes&&coupon&&!couponExpired(coupon.expires,clock()))&&
           !(rule.keepTracking&&trackingNumber(full))&&JSON.stringify(rules)===snapshot){
           await markRead(await client.fetchOne(message.uid,meta,uid));
@@ -167,15 +180,17 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
       // The mail text is sent once, as numbered excerpts the model quotes from by index;
       // sending it a second time as plain text doubled the load on the local model.
       const inputs=batch.map(item=>{
-        const subject=String(item.mail.subject||'').slice(0,400),text=mailExcerpt(item.text);
+        const subject=String(item.mail.subject||'').slice(0,400),text=mailExcerpt(item.text.replace(/[^\S\n]+/g,' ').replace(/ ?\n(?: ?\n)+ ?/g,'\n'));
         return {subject,mailingList:Boolean(item.mail.headers?.has('list-unsubscribe')||item.mail.headers?.has('list-id')),
-          evidenceOptions:[subject.slice(0,300),...(text.match(/[\s\S]{10,300}/g)||[])].filter(quote=>quote.length>=10),rules:policy.categories};
+          evidenceOptions:[subject.slice(0,300),...(text.match(/[\s\S]{10,300}/g)||[])].filter(quote=>quote.trim().length>=10),
+          rules:Object.fromEntries(aiKinds.map(key=>[key,{keywords:policy.categories[key].keywords}]))};
       });
       let results=null;
       if(garlic.classifyMails&&inputs.length>1){
         try{results=await keepAlive(()=>garlic.classifyMails(inputs));}
         catch(error){
           if(!RETRYABLE.has(error.code)){for(const item of batch)retry(item.message);throw error;}
+          singleUntil=clock()+DAY;
         }
       }
       for(let index=0;index<batch.length;index++){
@@ -188,16 +203,16 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
           try{result=await keepAlive(()=>garlic.classifyMail(inputs[index]));}
           catch(error){
             if(!RETRYABLE.has(error.code)){for(const rest of batch.slice(index))retry(rest.message);throw error;}
-            retry(item.message);failures++;lastFailure=error;
+            retryFailed(item.message);failures++;lastFailure=error;
             progress.processed++;progress.remaining--;checkpoint();
             continue;
           }
         }
-        successes++;
+        successes++;failed.delete(item.message.emailId);
         const quote=Number.isInteger(result?.evidence_index)?inputs[index].evidenceOptions[result.evidence_index]:result?.evidence;
         const evidence=normalize(quote);
         let category=null;
-        if(['advertising','newsletter','social'].includes(result?.kind)&&evidence.length>=10&&evidence.length<=350&&normalize(item.full).includes(evidence)){
+        if(aiKinds.includes(result?.kind)&&evidence.length>=10&&evidence.length<=350&&normalize(item.full).includes(evidence)){
           category=result.kind;
           for(const word of (Array.isArray(result.keywords)?result.keywords:[]).slice(0,3)){
             if(typeof word==='string'&&/^[\p{L} -]{3,32}$/u.test(word)&&normalize(item.text).includes(normalize(word)))
@@ -233,7 +248,8 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
         }
         progress.remaining=pending.length;checkpoint();
       }
-      pending.sort((a,b)=>a.checkedAt-b.checkedAt||Number(promotions.has(b.message.uid)||social.has(b.message.uid))-Number(promotions.has(a.message.uid)||social.has(a.message.uid))||b.message.uid-a.message.uid);
+      // Neue Mails zuerst. Zurückgestellte (negative Zeit) folgen nach Fälligkeit, damit sie nichts blockieren.
+      pending.sort((a,b)=>Number(a.checkedAt<0)-Number(b.checkedAt<0)||b.checkedAt-a.checkedAt||Number(promotions.has(b.message.uid)||social.has(b.message.uid))-Number(promotions.has(a.message.uid)||social.has(a.message.uid))||b.message.uid-a.message.uid);
       let inspected=0,classifications=0;
       for(const {message,known} of pending){
         if(inspected>=500||classifications>=32)break;
@@ -252,7 +268,7 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
         // Already classified earlier and only waiting for its retention period: no second AI call.
         if(known){await finish(item,known);continue;}
         const received=+new Date(message.internalDate);
-        const rulesForMessage=['advertising','newsletter','social'].map(key=>policy.categories[key])
+        const rulesForMessage=aiKinds.map(key=>policy.categories[key])
           .filter(rule=>!(rule.keepTracking&&trackingNumber(full)));
         const actionable=message.internalDate&&Number.isFinite(received)&&
           rulesForMessage.some(rule=>rule.action==='keep'||clock()-received>=rule.days*DAY);
@@ -264,9 +280,9 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
           }else await finish(item,null);
           continue;
         }
-        if(candidates.reduce((sum,item)=>sum+Math.min(item.text.length,6020),0)+Math.min(text.length,6020)>12000)await flush();
+        if(candidates.reduce((sum,item)=>sum+Math.min(item.text.length,EXCERPT),0)+Math.min(text.length,EXCERPT)>2*EXCERPT)await flush();
         candidates.push(item);classifications++;
-        if(candidates.length>=4)await flush();
+        if(candidates.length>=4||clock()<singleUntil)await flush();
       }
       await flush();
       // Only a run in which the model handled nothing at all counts as a failure.

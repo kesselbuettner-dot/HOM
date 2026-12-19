@@ -11,7 +11,7 @@ const {validate,createGarlic,analyzeDocument}=require('../src/garlic');
 
 const due='2026-12-15';
 const quote='Bitte überweisen Sie 1.245,60 EUR bis 15. Dezember 2026.';
-const text='Muster GmbH\nAn Wohnhaus Nord\nRechnung R-100 vom 01.12.2026.\n'+quote+'\nBitte reichen Sie die Bestätigung bis 18.12.2026 nach.';
+const text='Muster GmbH\nAn Wohnhaus Nord\nRechnung R-100 vom 01.12.2026.\n'+quote+'\nBitte reichen Sie die Bestätigung bis 18.12.2099 nach.';
 function invoice() {
   return {
     type:'invoice',confidence:'high',action_required:true,no_action_evidence:null,review_note:null,sender:'Muster GmbH',recipient:'Wohnhaus Nord',
@@ -20,7 +20,7 @@ function invoice() {
     payment:{amount_cents:124560,currency:'EUR',due,evidence:quote},
     actions:[
       {kind:'pay',description:'Offenen Betrag überweisen.',priority:'normal',due,evidence:quote},
-      {kind:'submit',description:'Bestätigung nachreichen.',priority:'high',due:'2026-12-18',evidence:'Bitte reichen Sie die Bestätigung bis 18.12.2026 nach.'}
+      {kind:'submit',description:'Bestätigung nachreichen.',priority:'high',due:'2099-12-18',evidence:'Bitte reichen Sie die Bestätigung bis 18.12.2099 nach.'}
     ]
   };
 }
@@ -32,7 +32,7 @@ test('Garlic: OCR-Belege und Form der Analyse werden validiert',()=>{
   assert.equal(validate(amount,text).payment,null);
   assert.match(validate(amount,text).issues.join(' '),/Zahlbetrag/);
   const date=invoice();
-  date.actions[0].due='2026-12-18'; // Exists in the document, but belongs to the other action.
+  date.actions[0].due='2099-12-18'; // Exists in the document, but belongs to the other action.
   assert.match(validate(date,text).issues.join(' '),/Datum/);
   const autopay={...invoice(),action_required:false,payment:null,actions:[],no_action_evidence:'Der Betrag wird per Lastschrift eingezogen.'};
   assert.match(validate(autopay,text+' '+autopay.no_action_evidence).issues.join(' '),/widersprüchlich/);
@@ -129,7 +129,7 @@ test('Kündigungseinschätzungen bleiben beleggebunden und ohne erfundenen Termi
   });
   raw.cancellation.due='2026-12-15';
   assert.equal(validate(raw,content,'2026-12-01').data.cancellation.priority,'high');
-  raw.cancellation.due='2026-12-18';
+  raw.cancellation.due='2099-12-18';
   assert.equal(validate(raw,content).data.cancellation.due,null);
   raw.cancellation.evidence='Diese Aussage steht nicht im Original.';
   assert.equal(validate(raw,content).data.cancellation,undefined);
@@ -258,7 +258,7 @@ test('Neue Scans zuerst, Paperless-Metadaten und Zahlungsaufgabe bei erneutem Ab
   assert.equal(record.tasks.length,1);
   assert.equal(record.analysis.proposals[0].kind,'submit');
   const followUp={action:'task',proposal:true,task_type:'submit',title:'Bestätigung nachreichen',
-    status:'open',priority:'high',due:'2026-12-18'};
+    status:'open',priority:'high',due:'2099-12-18'};
   await workflow.change(12,followUp,'admin');
   await workflow.change(12,followUp,'admin');
   const repair={action:'task',task_type:'repair',title:'Reparatur anfragen',description:'Bitte Termin zur Heizungswartung anbieten.',
@@ -430,7 +430,7 @@ test('HOM-Dokumentenworkflow über HTTP mit Paperless und Garlic',async t=>{
   assert.equal(initial.payment_qr.reference,'R-100');
   assert.match(initial.payment_qr.image,/^data:image\/png;base64,/);
   assert.equal((await update(12,{action:'task',proposal:true,task_type:'submit',title:'Bestätigung nachreichen',
-    priority:'high',status:'open',due:'2026-12-18'})).status,200);
+    priority:'high',status:'open',due:'2099-12-18'})).status,200);
   assert.equal(JSON.stringify(initial).includes(quote),false);
   assert.equal(initial.tasks.find(task=>task.kind==='pay').due,due);
   const informational=(await call(doc(14))).data;
@@ -529,20 +529,20 @@ test('Gmail-KI-Stapel verlangen eindeutige IDs und trennen die Antworten',async(
 });
 
 test('Abschnittsprüfung setzt nach Timeout fort und deckt jedes OCR-Zeichen samt Randfristen ab',async()=>{
- const clause='Bitte reichen Sie die Bestätigung bis 18.12.2026 nach.';
+ const clause='Bitte reichen Sie die Bestätigung bis 18.12.2099 nach.';
  const content='x'.repeat(5170)+clause+'y'.repeat(11000)+clause;
  const parts=new Map(),received=[];let fail=true;
  const garlic={async analyze(doc,_prompts,section){
    received.push(section.number);
    if(section.number===2&&fail)throw Object.assign(new Error('Timeout'),{code:'garlic_timeout'});
-   return {type:'information',confidence:'high',action_required:doc.content.includes(clause),actions:doc.content.includes(clause)?[{kind:'submit',description:'Bestätigung nachreichen',priority:'normal',due:'2026-12-18',evidence:clause}]:[],payment:null,sender:null,recipient:null,invoice_number:null,invoice_date:null,payment_recipient:null,summary:'Dokumentenabschnitt'};
+   return {type:'information',confidence:'high',action_required:doc.content.includes(clause),actions:doc.content.includes(clause)?[{kind:'submit',description:'Bestätigung nachreichen',priority:'normal',due:'2099-12-18',evidence:clause}]:[],payment:null,sender:null,recipient:null,invoice_number:null,invoice_date:null,payment_recipient:null,summary:'Dokumentenabschnitt'};
  }};
  const cache={get:i=>parts.get(i),put:(i,result)=>parts.set(i,result)};
  await assert.rejects(analyzeDocument(garlic,{content},{},'2026-12-01',()=>true,cache),{code:'garlic_timeout'});
  assert.equal(parts.size,1);fail=false;
  const result=await analyzeDocument(garlic,{content},{},'2026-12-01',()=>true,cache);
  assert.equal(received.filter(n=>n===1).length,1);
- assert.ok(result.data.section_deadlines.some(x=>x.due==='2026-12-18'));
+ assert.ok(result.data.section_deadlines.some(x=>x.due==='2099-12-18'));
  assert.equal(parts.size,Math.ceil((content.length-6000)/5200)+1);
 });
 
@@ -636,7 +636,7 @@ test('Kurzes KI-Zitat unterschlägt Bedingung, Anzahlung oder Restforderung',()=
 test('Garlic erholt sich nach fünf Ausfällen und Altbelege erzeugen keine automatischen Zahlungsaufgaben',async t=>{
   const db=new(require('node:sqlite').DatabaseSync)(':memory:');
   t.after(()=>db.close());
-  const content=text.replaceAll('2026','2019');
+  const content=text.replaceAll(/2026|2099/g,'2019');
   const doc={id:1,title:'Rechnung',created:'2019-12-01',modified:'1',content,correspondent:null,document_type:null};
   let failures=5;
   const workflow=require('../src/post').createWorkflow({db,atomic:fn=>fn(),approved:()=>true,config:{HOM_POST_ENABLED:'1'},
@@ -644,7 +644,7 @@ test('Garlic erholt sich nach fünf Ausfällen und Altbelege erzeugen keine auto
       workflowDocument:async()=>doc,applyInvoiceMetadata:async d=>d},
     garlic:{ready:true,model:'fixture',async analyze(){
       if(failures-->0)throw Object.assign(new Error('Garlic ist zurzeit nicht erreichbar.'),{code:'garlic_unreachable'});
-      return JSON.parse(JSON.stringify(invoice()).replaceAll('2026','2019'));
+      return JSON.parse(JSON.stringify(invoice()).replaceAll(/2026|2099/g,'2019'));
     }}});
   for(let i=0;i<5;i++){
     await workflow.sync();
