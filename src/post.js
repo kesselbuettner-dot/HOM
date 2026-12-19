@@ -450,7 +450,7 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
         return;
       }
       const reviewPrompts=prompts(),reviewDate=today();
-      const cacheKey=hash({digest,prompts:reviewPrompts,date:reviewDate,model:garlic.model,version:5,ruleKey});
+      const cacheKey=hash({digest,prompts:reviewPrompts,date:reviewDate,model:garlic.model,version:6,ruleKey});
       db.prepare('DELETE FROM post_analysis_parts WHERE scope=? AND document_id=? AND cache_key<>?').run(row.scope,row.id,cacheKey);
       track(null,row.id,'Vollständigen Dokumentinhalt prüfen');
       const local=row.review_priority!==2&&!row.payment&&!row.paid_at&&(quickReview(input,reviewDate)||expenses?.recurring(row.scope,raw,reviewDate));
@@ -549,7 +549,9 @@ function createWorkflow({db,atomic,paperless,approved,correspondence,config=proc
         const attempts=row.attempts+1;
         const transient=['garlic_unreachable','garlic_timeout'].includes(err.code)||
           err.code==='garlic_http'&&/HTTP (?:429|5\d\d)\b/.test(err.message);
-        const review=!transient&&attempts>=4?'failed':'queued';
+        // Ein Zeitlimit kostet die KI mehrere Minuten. Nach drei Versuchen pausiert das Dokument einen Tag,
+        // statt den übrigen Rückstand immer wieder aufzuhalten.
+        const review=!transient&&attempts>=4||err.code==='garlic_timeout'&&attempts>=3?'failed':'queued';
         const message=err.status||['configuration','invalid_response','garlic_http','garlic_timeout','garlic_unreachable'].includes(err.code)
           ? err.message : 'Interner Fehler bei der Dokumentenprüfung.';
         db.prepare('UPDATE post_documents SET review=?,issue=?,attempts=?,retry_at=?,lease=NULL,lease_until=NULL,updated=? WHERE scope=? AND id=?')

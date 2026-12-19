@@ -267,7 +267,7 @@ test('Garlic lässt den aktiven Aufruf fertig laufen und nimmt danach die intera
   const newest=garlic.analyze({id:2,title:'Neuer Scan'},{},null,2);
   const interactive=garlic.analyze({id:3,title:'Erneut prüfen'},{},null,3);
   assert.equal(garlic.jobs().active.id,1);
-  for (const [current,next] of [[first,3],[interactive,2],[newest,'draft'],[draft,'gmail'],[mail,null]]) {
+  for (const [current,next] of [[first,'draft'],[draft,3],[interactive,'gmail'],[mail,2],[newest,null]]) {
     pending.shift()(reply());
     await current;
     await new Promise(setImmediate);
