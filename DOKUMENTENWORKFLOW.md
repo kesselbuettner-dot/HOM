@@ -29,6 +29,8 @@ Die KI bewertet bei jeder Prüfung, ob ein Dokument wichtig ist. Wichtig sind Re
 
 Bei Dokumenten mit mehr als acht Abschnitten (rund 42.000 Zeichen) liest die KI nur Anfang, Ende und alle Abschnitte mit Stichwörtern wie Rechnung, Frist, Kündigung, Vertrag, Zahlung, Versicherung oder Bescheid. HOM kennzeichnet sie als „Nur teilweise geprüft“ und verschiebt sie nie automatisch in den Papierkorb.
 
+Schreiben sortiert die KI nie selbst aus, ebenso wenig Angebote, Lieferscheine, Auftragsbestätigungen, Protokolle und Kreditunterlagen. Was jemand einmal mit „Doch relevant“ markiert hat, rührt die KI nicht mehr an. Schlägt das Zurückholen aus dem Papierkorb fehl, zeigt HOM den Grund und verschiebt nichts mehr, bis es wieder klappt. Das Dienstkonto braucht dafür in Paperless das Recht, Dokumente zu löschen.
+
 Als nicht relevant markierte Dokumente (von Hand, über ein Lernmuster oder durch die KI) verschiebt HOM in den **Paperless-Papierkorb**, nie endgültig. „Doch relevant“ holt sie zurück. Dokumente mit bestätigter Zahlung oder mit einer HOM-Ausgabe verknüpft bleiben in Paperless. Voraussetzung ist dieselbe Freigabe wie für Duplikate (`HOM_PAPERLESS_DUPLICATE_TRASH=1`); mit `HOM_PAPERLESS_IRRELEVANT_TRASH=0` lässt sich nur dieser Teil abschalten. Paperless leert den Papierkorb nach der dort eingestellten Frist (Standard 30 Tage); danach ist ein Zurückholen nicht mehr möglich.
 
 ## Auf dem NAS einrichten

@@ -149,6 +149,7 @@ function createGarlic(config=process.env, send=fetch) {
       'Rechnung: eigenes Zitat je Rechnungsdatum, Skontofrist und Zahlungsstatus. Bei bezahlt/Lastschrift payment null und Originalzitat in no_action_evidence. Sonst ungekürzten Endbetrag in evidence und reguläres Zahlungsziel in due_evidence belegen. Zahlungsempfänger wörtlich. pay erfordert payment. Keine IBAN.',
       'Wähle die passende Dokumentenart und wende deren Hinweis an.',
       'relevance: important=true für Rechnungen, Verträge, Versicherungen, Bank, Behörden, Steuern, Gesundheit, Arbeit, Schule und alles, was den Alltag der Bewohner betrifft. '+
+      'Auch Angebote, Lieferscheine, Auftragsbestätigungen, Protokolle, Kreditunterlagen und persönliche Schreiben sind important=true. '+
       'important=false nur für Grundrisse, Baupläne und Zeichnungen, Tabellen oder Listen ohne Anschreiben und ohne Handlungsbezug, Seiten ohne wesentlichen Inhalt und Werbung. Im Zweifel important=true.',
       'Prüfe zusätzlich bei jedem Dokument, ob ein konkretes Vertragsverhältnis auf eine mögliche ordentliche oder besondere Kündigung hinweist. Setze cancellation sonst auf null.',
       'Gib bei fehlendem Kündigungstermin eine vorsichtige Einschätzung und benötigte Angaben aus. Vertragsende, Mindestlaufzeit, Zugang und letzter Kündigungstag sind unterschiedliche Angaben. Keine Frist, Rechtsgrundlage oder Zustelladresse erfinden.',
@@ -287,14 +288,19 @@ function disputedSettlement(ocr){
     /(?:\bbitte überweisen|überweisen sie|noch zu überweisen|lastschrift fehlgeschlagen)\b/u.test(ocr);
 }
 
+// Geschäftsunterlagen bleiben immer, auch wenn die KI sie als Plan oder Tabelle einstuft.
+const businessPaper=/angebot|lieferschein|auftragsbestätigung|bestellbestätigung|empfangsbestätigung|\bbestellung|protokoll|niederschrift|kredit|darlehen|garantie|gewährleistung|mietvertrag/;
+
 /** KI-Einschätzung zur Wichtigkeit. Als unwichtig gilt ein Dokument nur, wenn die KI sich sicher ist,
- * es keine wichtige Dokumentart ist und weder Aufgabe, Zahlung noch Kündigung erkannt wurde. */
-function relevanceOf(raw,data,actions,payment) {
+ * es weder Schreiben noch Geschäftsunterlage ist und keine Aufgabe, Zahlung oder Kündigung erkannt wurde.
+ * Eine unklare Dokumentart (other) genügt nur bei leeren Seiten und Werbung. */
+function relevanceOf(raw,data,actions,payment,ocr) {
   const r=raw.relevance;
   if (!r||typeof r!=='object'||Array.isArray(r)||typeof r.important!=='boolean'||!Object.hasOwn(relevanceCategories,r.category)) return null;
   const reason=short(r.reason,200);
   const unimportant=r.important===false&&unimportantCategories.has(r.category)&&raw.confidence==='high'&&
-    ['information','correspondence','other'].includes(data.type)&&!actions.length&&!payment&&!data.cancellation&&
+    (data.type==='information'||data.type==='other'&&['empty','advert'].includes(r.category))&&
+    (r.category==='advert'||!businessPaper.test(normalized((data.summary||'')+' '+(reason||''))+' '+ocr.slice(0,1500)))&&!actions.length&&!payment&&!data.cancellation&&
     !data.payment_suggestion&&raw.action_required!==true;
   return {important:r.important,category:r.category,label:relevanceCategories[r.category],reason,unimportant};
 }
@@ -462,7 +468,7 @@ function validate(raw,content,today) {
       issues.add('Rechnungsnummer, Rechnungsdatum oder Zahlungsbedarf erfordern eine Prüfung.');
   }
   if (pay&&payment) pay.due=payment.due;
-  data.relevance=relevanceOf(raw,data,actions,payment);
+  data.relevance=relevanceOf(raw,data,actions,payment,ocr);
   return {data,actions,payment,issues:[...issues]};
 }
 
