@@ -519,7 +519,7 @@ function settingsPage(){
   '<button type="button" class="btn secondary" data-mail-triage="run">Ungelesene prüfen</button> '+
   '<button type="button" class="btn secondary" data-mail-triage="full">Vollprüfung aller Mails</button>'+
   '<div id="mailLegacyCleanup" class="review-automation-row"><div><strong>Posteingang aufräumen</strong>'+
-  '<div class="muted tiny">Ungelesene Werbung und Newsletter in die Werbeablage verschieben. Eindeutige Paketmeldungen bekannter Versender unter HOM-Paketstatus ablegen.</div></div>'+
+  '<div class="muted tiny">Eindeutige Paketmeldungen bekannter Versender als gelesen unter HOM-Paketstatus ablegen. Abholbereite Pakete und Zustellprobleme bleiben im Posteingang. Ohne aktive Mailregeln kommen zusätzlich ungelesene Werbung und Newsletter in die Werbeablage.</div></div>'+
   '<button type="button" id="mailInboxCleanup" class="btn secondary" data-mail-triage="inbox" aria-pressed="false" disabled hidden>Aufräumen aktivieren</button></div>'+
   '<ul id="mailTriageCandidates"></ul></section></div>';
 }
@@ -548,6 +548,7 @@ function mailTriageStatus(state){
       '\nDieser Stapel: '+progress.checked+' geprüft, '+progress.moved+' verschoben.':null,
       'Insgesamt '+(rules.totals?.moved||0)+' Mails nach diesen Regeln im Gmail-Papierkorb bestätigt.',
       rules.totals?.legacy?rules.totals.legacy+' frühere Verschiebungen wurden nur gezählt und noch nicht im Papierkorb nachgeprüft.':null,
+      inbox,
       progress?.updatedAt?'Stand: '+new Date(progress.updatedAt).toLocaleString('de-DE')+'.':null,
       'Berücksichtigt umfasst auch bereits geprüfte und geschützte Mails. Die Prüfung läuft in Stapeln; KI und Dokumentenprüfung teilen sich die Rechenleistung.',
       state.running&&rules.ai?.active?.kind==='document'?'Die Mail-KI wartet auf die laufende Dokumentenprüfung.':null,
@@ -565,8 +566,6 @@ function renderMailTriage(state,status){
     bar.value=progress?.total?Math.min(100,100*(progress.scanned<progress.total?progress.scanned:progress.processed)/progress.total):0;
     bar.setAttribute('aria-label',progress?.scanned<progress?.total?'Posteingang einlesen':'Gmail-Prüfung: bereits geprüft oder geschützt');
   }
-  const legacy=$('mailLegacyCleanup');
-  if(legacy)legacy.hidden=Boolean(state.mailRules?.rules.enabled);
   const button=$('mailInboxCleanup');
   button.hidden=false;
   button.disabled=!state.inboxCleanupAvailable;

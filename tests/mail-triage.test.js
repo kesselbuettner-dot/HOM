@@ -312,3 +312,47 @@ test('Aktive Mailregeln lassen die Hintergrundwartung höchstens alle zehn Minut
   assert.equal(triage.status().lastError,null);
   assert.equal(locks.includes('HOM-Werbung-Pruefen'),false,'keine neue Werbeablage anlegen');
 });
+
+test('Aktive Mailregeln legen Paketmeldungen bei jedem Lauf gelesen im Label ab',async t=>{
+  const db=new DatabaseSync(':memory:');
+  const directory=mkdtempSync(join(tmpdir(),'hom-mail-'));
+  const secret=join(directory,'test-password');
+  writeFileSync(secret,'synthetic');
+  t.after(()=>{db.close();rmSync(directory,{recursive:true,force:true});});
+  const seen='\\Seen';
+  let now=Date.parse('2026-12-01T12:00:00Z'),refuse=false;
+  const make=(uid,subject,read=false)=>({uid,emailId:'m'+uid,flags:new Set(read?[seen]:[]),labels:new Set(),size:100,
+    internalDate:new Date(now),bodyStructure:{type:'text/plain'},envelope:{subject,from:[{address:'info@dhl.de'}]}});
+  let inbox=[make(1,'Ihr Paket ist unterwegs'),make(2,'Ihr Paket wurde zugestellt',true),make(3,'Ihr Paket ist abholbereit')];
+  const label=[];
+  const client={
+    capabilities:new Set(['X-GM-EXT-1','MOVE']),mailbox:{uidValidity:1n},close(){},
+    async getMailboxLock(){return {release(){}};},
+    async list(){return [{path:'Papierkorb',specialUse:'\\Trash'}];},
+    async search(query){return /^in:inbox /.test(query.gmraw||'')?inbox.map(m=>m.uid):query.seen===false?inbox.filter(m=>!m.flags.has(seen)).map(m=>m.uid):[];},
+    async fetchAll(ids){return inbox.filter(m=>ids.includes(m.uid));},
+    async fetchOne(uid,query){return query.source?null:inbox.find(m=>m.uid===uid);},
+    async mailboxCreate(){},
+    async messageFlagsAdd(uid,flags){flags.forEach(flag=>inbox.find(m=>m.uid===uid).flags.add(flag));return true;},
+    async messageMove(uid,path){if(refuse)return false;label.push([uid,path,inbox.find(m=>m.uid===uid).flags.has(seen)]);inbox=inbox.filter(m=>m.uid!==uid);return true;}
+  };
+  const triage=createMailTriage({db,clock:()=>now,connect:async()=>client,garlic:{ready:true},inboxCleanupOverride:true,
+    config:{HOM_MAIL_MODE:'quarantine',HOM_MAIL_USER:'test@example.invalid',HOM_MAIL_PASSWORD_FILE:secret}});
+  const policy=require('../src/mail-rules').defaults();policy.enabled=true;
+  triage.saveRules(policy);
+  await triage.sync();
+  assert.equal(triage.status().lastError,null);
+  assert.deepEqual(label,[[1,'HOM-Paketstatus',true],[2,'HOM-Paketstatus',true]]);
+  assert.deepEqual(inbox.map(m=>[m.uid,m.flags.has(seen)]),[[3,false]]);
+  now+=120000;refuse=true;inbox.push(make(4,'Ihre Sendung kommt heute'));
+  await triage.sync();
+  assert.match(triage.status().lastError,/Paketmeldungen/);
+  assert.equal(triage.status().mailRules.progress.stage,'Posteingang vollständig geprüft','die Regeln laufen trotzdem');
+  refuse=false;now+=120000;
+  await triage.sync();
+  assert.equal(triage.status().lastError,null);
+  assert.equal(label.length,3);
+  triage.setInboxCleanup(false,()=>{});inbox.push(make(5,'Ihr Paket ist unterwegs'));now+=120000;
+  await triage.sync();
+  assert.equal(label.length,3,'pausiert bleibt alles im Posteingang');
+});

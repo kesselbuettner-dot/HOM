@@ -63,8 +63,8 @@ function createDeliveryCleanup({db,account,clock,isProtected}) {
             await client.mailboxCreate(DELIVERY_FOLDER);
             folderExists=true;
           }
-          if (latest.flags?.has('\\Seen')&&!await client.messageFlagsRemove(latest.uid,['\\Seen'],uid))
-            throw new Error('Paketmeldung konnte nicht als ungelesen markiert werden.');
+          if (!latest.flags?.has('\\Seen')&&!await client.messageFlagsAdd(latest.uid,['\\Seen'],uid))
+            throw new Error('Paketmeldung konnte nicht als gelesen markiert werden.');
           if (!await client.messageMove(latest.uid,DELIVERY_FOLDER,uid))
             throw new Error('Paketmeldung konnte nicht archiviert werden.');
           inboxArchived++;

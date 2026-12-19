@@ -1,6 +1,12 @@
 # Gmail-Prüfung: Rückstand und Fortschritt
 
-Stand: 28.11.2026
+Stand: 19.12.2026
+
+## Paketmeldungen
+
+Ist „Posteingang aufräumen“ aktiv, legt HOM Versand- und Zustellmeldungen von Amazon, DHL, DPD, Hermes, UPS, FedEx, GLS und Deutscher Post bei jedem Lauf als gelesen unter `HOM-Paketstatus` ab, auch bei aktiven Mailregeln und auch bereits gelesene. Im Posteingang bleiben abholbereite Pakete, Verspätungen, Zustellprobleme, Retouren, Rechnungen, Antworten, Mails mit Anhang sowie markierte und wichtige Mails. Scheitert die Ablage, meldet HOM das und wendet die Mailregeln trotzdem an.
+
+## Mailregeln
 
 Die Prüfung bearbeitet pro Stapel bis zu 500 Nachrichten und bis zu 32 KI-Kandidaten. Bis zu vier geeignete Mails werden in einer KI-Anfrage geprüft; das gemeinsame Textbudget beträgt 16.000 Zeichen, je Mail höchstens 12.000. Jede Antwort muss eine eindeutige ID und einen Beleg aus genau dieser Mail enthalten. Unvollständige Zuordnungen brechen den Stapel ab, ohne daraus Mails zu verschieben. Rechnungen, persönliche Antworten, wichtige Markierungen, Anhänge sowie die eingestellten Code- und Paketnummer-Ausnahmen bleiben geschützt.
 
