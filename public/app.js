@@ -566,7 +566,7 @@ function mailTriageStatus(state){
     return [state.running?'Prüfung läuft.':state.automatic?'Automatische Prüfung aktiv.':'Automatische Prüfung pausiert.',progress?
       progress.stage+' · '+(progress.scanned<total?'Posteingang wird gelesen: '+progress.scanned+' von '+total:
       processed+' von '+total+' Mails berücksichtigt ('+percent+' %) · '+progress.remaining+' noch offen')+
-      '\nDieser Stapel: '+progress.checked+' geprüft, '+progress.moved+' verschoben.':null,
+      '\nDieser Stapel: '+progress.checked+' geprüft, '+progress.moved+' verschoben'+(progress.learned?', '+progress.learned+' über bekannte Absender ohne KI erkannt':'')+'.':null,
       'Insgesamt '+(rules.totals?.moved||0)+' Mails nach diesen Regeln im Gmail-Papierkorb bestätigt.',
       rules.totals?.legacy?rules.totals.legacy+' frühere Verschiebungen wurden nur gezählt und noch nicht im Papierkorb nachgeprüft.':null,
       inbox,

@@ -2,6 +2,7 @@
 
 const {findCoupon,couponExpired}=require('./mail-coupon');
 const {deliveryNotice}=require('./mail-delivery');
+const {createMailSenders}=require('./mail-senders');
 const categories={advertising:'Werbung',newsletter:'Newsletter',social:'Soziale Netzwerke',delivery:'Zustellung',coupon:'Gutscheine'};
 const DAY=86400000;
 const uid={uid:true};
@@ -54,6 +55,8 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
   db.exec('CREATE TABLE IF NOT EXISTS mail_rule_moves(account TEXT NOT NULL,message_id TEXT NOT NULL,moved_at INTEGER NOT NULL,category TEXT NOT NULL,PRIMARY KEY(account,message_id))');
   if(!db.prepare('PRAGMA table_info(mail_rule_moves)').all().some(column=>column.name==='verified'))
     db.exec('ALTER TABLE mail_rule_moves ADD COLUMN verified INTEGER NOT NULL DEFAULT 0');
+  const senders=createMailSenders({db,account,clock});
+  const wasMoved=db.prepare('SELECT 1 FROM mail_rule_moves WHERE account=? AND message_id=? AND verified=1');
   const engineKey='mail_rules_engine_verified_'+account;
   if(!db.prepare('SELECT value FROM settings WHERE key=?').get(engineKey)){
     db.prepare('DELETE FROM mail_rule_checks WHERE account=?').run(account);
@@ -86,6 +89,7 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
   function save(input){
     const next=validateRules(input);
     db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key,JSON.stringify(next));
+    if(aiKinds.some(kind=>JSON.stringify(rules.categories[kind].keywords)!==JSON.stringify(next.categories[kind].keywords)))senders.reset();
     rules=next;
     db.prepare('DELETE FROM mail_rule_checks WHERE account=?').run(account);
     settled.clear();
@@ -95,8 +99,10 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
     const snapshot=JSON.stringify(rules),policy=JSON.parse(snapshot);
     const trash=mailboxes.find(box=>box.specialUse==='\\Trash')?.path;
     if(!trash||!client.capabilities.has('MOVE'))throw new Error('Gmail-Papierkorb ist nicht verfügbar.');
+    // Nur eine Starthilfe: Scheitert sie, lernt HOM aus den laufenden KI-Urteilen und versucht es später erneut.
+    try{await senders.importTrash(client,trash);}catch{}
     const lock=await client.getMailboxLock('INBOX');
-    progress={stage:'Posteingang lesen',checked:0,moved:0,remaining:0,total:0,scanned:0,processed:0,startedAt:clock(),updatedAt:clock(),finishedAt:null};
+    progress={stage:'Posteingang lesen',checked:0,learned:0,moved:0,remaining:0,total:0,scanned:0,processed:0,startedAt:clock(),updatedAt:clock(),finishedAt:null};
     lastError=null;
     const checkpoint=()=>{progress.updatedAt=clock();persist();};
     // Negative timestamps are deferred attempts, not completed checks.
@@ -212,8 +218,10 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
         const quote=Number.isInteger(result?.evidence_index)?inputs[index].evidenceOptions[result.evidence_index]:result?.evidence;
         const evidence=normalize(quote);
         let category=null;
+        if(result?.kind==='keep')senders.learn(item.message,'keep');
         if(aiKinds.includes(result?.kind)&&evidence.length>=10&&evidence.length<=350&&normalize(item.full).includes(evidence)){
           category=result.kind;
+          senders.learn(item.message,category);
           for(const word of (Array.isArray(result.keywords)?result.keywords:[]).slice(0,3)){
             if(typeof word==='string'&&/^[\p{L} -]{3,32}$/u.test(word)&&normalize(item.text).includes(normalize(word)))
               saveSuggestion.run(account,item.message.emailId,category,normalize(word).trim());
@@ -237,6 +245,11 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
         for(const message of messages){
           progress.scanned++;
           if(!message.emailId){progress.processed++;continue;}
+          // Liegt eine von HOM verschobene Mail wieder im Posteingang, hat sie jemand zurückgeholt. Sie bleibt dort.
+          if(wasMoved.get(account,message.emailId)){
+            senders.learn(message,'keep');
+            remember.run(account,message.emailId,clock(),null);settle(message,Infinity);progress.processed++;continue;
+          }
           const row=checked.get(account,message.emailId),checkedAt=row?.checked_at||0;
           if(checkedAt>0&&!fullSince)settle(message,Infinity);
           else if(checkedAt<0&&clock() < -checkedAt)settle(message,-checkedAt);
@@ -280,6 +293,10 @@ function createMailRules({db,account,clock,protectedCorrespondence,parse}){
           }else await finish(item,null);
           continue;
         }
+        // Absender, die laut KI immer nur Werbung oder Rundmails schicken, brauchen keine neue Anfrage.
+        const bulk=Boolean(mail.headers?.has('list-unsubscribe')||mail.headers?.has('list-id')||promotions.has(message.uid)||social.has(message.uid));
+        const learned=senders.recognise(message,{bulk,rules:policy.categories});
+        if(learned){progress.learned++;await finish(item,learned);continue;}
         if(candidates.reduce((sum,item)=>sum+Math.min(item.text.length,EXCERPT),0)+Math.min(text.length,EXCERPT)>2*EXCERPT)await flush();
         candidates.push(item);classifications++;
         if(candidates.length>=4||clock()<singleUntil)await flush();
