@@ -147,7 +147,16 @@ function gasInfo(i){
  if(i.gas)return '<div class="tiny muted">'+number(i.gas.total_volume_m3)+' m³ ≈ '+number(i.gas.total_energy_kwh)+' kWh</div>';
  return '<div class="tiny muted">Gasumrechnung nicht hinterlegt</div>';
 }
+let systemStatusTimer;
+function outageNotice(outage,docs){
+  const time=value=>new Date(value).toLocaleString('de-DE',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
+  return '<b>Die KI ist ausgefallen.</b> '+E(outage.message)+
+    '<div class="tiny">Keine Verbindung seit '+E(time(outage.since))+' Uhr'+(outage.last_success?', letzte Antwort '+E(time(outage.last_success))+' Uhr':'')+
+    ' · Adresse '+E(outage.address)+(docs.counts?.queued?' · '+number(docs.counts.queued)+' Dokumente warten':'')+
+    '. Es geht nichts verloren, HOM versucht es laufend erneut.</div>';
+}
 async function loadSystemStatus(panel){
+  clearTimeout(systemStatusTimer);
   const output=panel.querySelector('[role=status]');
   const button=panel.querySelector('button');
   button.disabled=true;
@@ -156,6 +165,12 @@ async function loadSystemStatus(panel){
     const [status,actionable]=await Promise.all([api('/api/system-status'),api('/api/post/actionable-count').then(r=>r.count).catch(()=>0)]);
     const {paperless,garlic,docs,mail}=status;
     if(!panel.isConnected)return;
+    const warning=$('aiOutage');
+    if(warning){
+      const html=garlic.outage?outageNotice(garlic.outage,docs):'';
+      if(warning.dataset.html!==html){warning.innerHTML=html;warning.dataset.html=html;}
+      warning.hidden=!html;
+    }
     const inbox=$('homInbox');
     if(inbox?.querySelector('[role=status]'))inboxRows(inbox,status,actionable);
     const c=docs.counts;
@@ -163,7 +178,7 @@ async function loadSystemStatus(panel){
     const stamp=value=>value?' · zuletzt '+new Date(value).toLocaleString('de-DE'):'';
     const rows=[
       ['Paperless',!paperless.configured?'nicht eingerichtet':paperless.approved?'freigegeben':'Freigabe fehlt'],
-      ['Garlic',!garlic.configured?'nicht eingerichtet':(garlic.model||'KI')+' · '+(garlic.busy?'beschäftigt':'kein laufender Auftrag')+' · '+garlic.waiting+' wartend'],
+      ['Garlic',!garlic.configured?'nicht eingerichtet':garlic.outage?'ausgefallen':(garlic.model||'KI')+' · '+(garlic.busy?'beschäftigt':'kein laufender Auftrag')+' · '+garlic.waiting+' wartend'],
       ['Dokumente',mode(docs)+(c?' · '+c.queued+' wartend · '+c.manual+' zu prüfen · '+c.failed+' fehlgeschlagen':'')+stamp(docs.last)],
       ['Gmail',!mail.ready||mail.mode==='off'?'nicht aktiv':mode(mail)+(mail.remaining!=null?' · '+mail.remaining+' ausstehend':'')+stamp(mail.last)]
     ];
@@ -171,14 +186,19 @@ async function loadSystemStatus(panel){
     // Traffic light per service: green = working, amber = needs attention, grey = off or not set up.
     const tone={
       Paperless:!paperless.configured?'off':paperless.approved?'ok':'warn',
-      Garlic:garlic.configured?'ok':'off',
+      Garlic:!garlic.configured?'off':garlic.outage?'bad':'ok',
       Dokumente:docs.error||c?.failed?'warn':docs.running||docs.automatic?'ok':'off',
       Gmail:mail.error?'warn':!mail.ready||mail.mode==='off'?'off':'ok'
     };
     output.innerHTML='<ul class="status-items">'+rows.map(([name,value])=>'<li><i class="status-dot '+(tone[name]||'warn')+'" aria-hidden="true"></i><strong>'+E(name)+'</strong> <span>'+E(value)+'</span></li>').join('')+'</ul>'+
-      [docs.error,mail.error].filter(Boolean).map(err=>'<div class="notice error">'+E(err)+'</div>').join('');
+      [docs.error,garlic.outage&&/KI|Qwen/.test(mail.error||'')?null:mail.error].filter(Boolean).map(err=>'<div class="notice error">'+E(err)+'</div>').join('');
   }catch(err){output.textContent=err.message;}
-  finally{button.disabled=false;}
+  finally{
+    button.disabled=false;
+    // Ein Ausfall soll auch auf einer offen stehenden Startseite erscheinen und wieder verschwinden.
+    clearTimeout(systemStatusTimer);
+    if(panel.isConnected)systemStatusTimer=setTimeout(()=>{if(panel.isConnected)loadSystemStatus(panel);},60000);
+  }
 }
 function dashboard(){
   const costs=Object.entries(report.kinds).sort((a,b)=>b[1]-a[1]);
@@ -186,6 +206,7 @@ function dashboard(){
   const overdue=report.warnings.length;
   const noHouse=db.households.length===0;
   return page('Alles im Blick','Verbräuche, Kosten und die Verteilung auf Eure Haushalte.','<button class="btn secondary" data-nav="report"><svg class="symbol" aria-hidden="true"><use href="#i-report"/></svg>Jahresabrechnung '+year+'</button>')+
+  (isAdmin()?'<div class="notice error" id="aiOutage" role="alert" hidden></div>':'')+
   (noHouse?`<div class="notice info"><b>Willkommen!</b> Legt zunächst Eure Haushalte an oder ladet fiktive Beispieldaten, um die Anwendung zu erkunden. <button class="btn secondary small" data-demo>Beispieldaten laden</button></div>`:'')+
   (overdue?`<div class="notice error">⚠ <b>Abrechnung unvollständig:</b> ${E(report.warnings[0])} <button class="btn secondary small" data-nav="report">Details ansehen</button></div>`:'')+
   '<div class="dash-top'+(isAdmin()?'':' solo')+'">'+heroStat()+(isAdmin()?inboxCard():'')+'</div>'+

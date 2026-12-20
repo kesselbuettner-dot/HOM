@@ -380,7 +380,7 @@ async function handle(req,res){
        const docs=post.status(),mail=mailTriage.status();
        return send(res,200,{
          paperless:{configured:paperless.status().configured,approved:docs.approved},
-         garlic:{configured:docs.garlic_ready,model:docs.model,busy:Boolean(docs.activity?.active),waiting:docs.activity?.waiting||0},
+         garlic:{configured:docs.garlic_ready,model:docs.model,busy:Boolean(docs.activity?.active),waiting:docs.activity?.waiting||0,outage:docs.garlic_ready?garlic.outage():null},
          docs:{running:docs.running,automatic:docs.automatic,error:docs.error,counts:docs.queueCounts,last:docs.last_sync},
          mail:{ready:mail.ready,mode:mail.mode,running:mail.running,automatic:mail.automatic,error:mail.lastError,
            remaining:mail.mailRules?.progress?.remaining,last:mail.lastRun}

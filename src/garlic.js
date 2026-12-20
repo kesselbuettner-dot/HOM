@@ -64,6 +64,29 @@ function problem(message,code='invalid_response') {
   return Object.assign(new Error(message),{code});
 }
 
+// Ordnet einen Verbindungsfehler einer verständlichen Ursache zu. Node versteckt den Code in cause oder errors.
+function connectionCause(err) {
+  const codes=[];
+  const collect=item=>{if (!item||codes.length>9) return; if (item.code) codes.push(item.code); collect(item.cause); (item.errors||[]).forEach(collect);};
+  collect(err);
+  const has=(...list)=>codes.some(code=>list.includes(code));
+  if (has('ECONNREFUSED')) return 'refused';
+  if (has('ENOTFOUND','EAI_AGAIN')) return 'dns';
+  if (has('EHOSTUNREACH','ENETUNREACH','EHOSTDOWN','ETIMEDOUT','UND_ERR_CONNECT_TIMEOUT')) return 'offline';
+  if (has('ECONNRESET','EPIPE','UND_ERR_SOCKET')) return 'aborted';
+  return 'unknown';
+}
+const outageTexts={
+  refused:'Das Gerät antwortet, aber das KI-Programm läuft dort nicht oder nutzt einen anderen Port. Starte Garlic auf der PS4 neu.',
+  offline:'Das Gerät ist im Netz nicht zu finden. Prüfe, ob die PS4 eingeschaltet ist, im Ruhemodus ist oder eine neue IP-Adresse hat.',
+  dns:'Der eingetragene Name lässt sich nicht auflösen. Prüfe HOM_GARLIC_URL in den NAS-Einstellungen.',
+  aborted:'Die KI bricht die Verbindung während der Antwort ab. Das KI-Programm ist vermutlich abgestürzt. Starte Garlic auf der PS4 neu.',
+  timeout:'Die KI nimmt Anfragen an, antwortet aber mehrfach nicht rechtzeitig. Starte Garlic auf der PS4 neu, falls das so bleibt.',
+  key:'Die KI lehnt den Zugriffsschlüssel ab. Prüfe HOM_GARLIC_API_KEY in den NAS-Einstellungen.',
+  server:'Das KI-Programm läuft, meldet aber einen Fehler. Prüfe, ob das Modell geladen ist.',
+  unknown:'Die Verbindung zur KI schlägt fehl. Prüfe die PS4 und HOM_GARLIC_URL in den NAS-Einstellungen.'
+};
+
 // Die PS4 liest den Prompt langsam ein und schreibt nur wenige Token je Sekunde. Ein zu knappes Limit verwirft
 // fast fertige Antworten, und jede Wiederholung kostet die volle Zeit erneut. Daher gelten Mindestwerte.
 // Node bricht wartende Anfragen nach 300 s selbst ab, das eigene Limit muss darunter liegen.
@@ -89,6 +112,18 @@ function createGarlic(config=process.env, send=fetch) {
   let mailTurn=false;
   const waiting=[];
   const recent=[];
+  let lastSuccess=null, failing=null;
+
+  // Ein einzelner Aussetzer ist noch kein Ausfall. Zeitlimits kommen bei langen Dokumenten vor und zählen erst ab drei.
+  function track(cause) {
+    if (!cause) {failing=null; lastSuccess=Date.now(); return;}
+    failing={cause,since:failing?.since??Date.now(),count:(failing?.count??0)+1,timeouts:cause==='timeout'?(failing?.timeouts??0)+1:0};
+  }
+  function outage() {
+    if (!failing||failing.count<2||failing.cause==='timeout'&&failing.timeouts<3) return null;
+    return {cause:failing.cause,message:outageTexts[failing.cause],since:new Date(failing.since).toISOString(),
+      last_success:lastSuccess?new Date(lastSuccess).toISOString():null,address:new URL(url).host};
+  }
 
   function complete(system,input,maxTokens,job,requestTimeout=timeout,priority=0) {
     return new Promise((resolve,reject)=>{
@@ -222,6 +257,8 @@ function createGarlic(config=process.env, send=fetch) {
       });
       if (!response.ok) {
         await response.body?.cancel();
+        if ([401,403].includes(response.status)) track('key');
+        else if (response.status===404||response.status>=500) track('server');
         throw problem('Garlic meldet HTTP '+response.status+'.','garlic_http');
       }
       const reader=response.body?.getReader();
@@ -240,6 +277,7 @@ function createGarlic(config=process.env, send=fetch) {
           chunks.push(Buffer.from(value));
         }
       } finally { reader.releaseLock(); }
+      track(null);
       const payload=JSON.parse(Buffer.concat(chunks).toString());
       const reply=payload.choices?.[0];
       if (typeof reply?.message?.content!=='string'||reply.finish_reason==='length')
@@ -250,14 +288,16 @@ function createGarlic(config=process.env, send=fetch) {
       return {result:parseReply(json),tokens:Number.isSafeInteger(tokens)&&tokens>=0?tokens:null,
         serverRate:Number.isFinite(rate)&&rate>0?rate:null};
     } catch (err) {
+      if (err.name==='TimeoutError'||err.name==='AbortError') track('timeout');
       if (err.name==='TimeoutError'||err.name==='AbortError') throw problem('Garlic hat das Zeitlimit überschritten.','garlic_timeout');
       if (err instanceof SyntaxError) throw problem('Garlic lieferte kein gültiges JSON.');
       if (['garlic_http','invalid_response'].includes(err.code)) throw err;
+      track(connectionCause(err));
       throw problem('Garlic ist zurzeit nicht erreichbar.','garlic_unreachable');
     }
   }
 
-  return {ready,model,analyze,classifyMail,classifyMails,draftTask,activity,jobs};
+  return {ready,model,analyze,classifyMail,classifyMails,draftTask,activity,jobs,outage};
 }
 
 // Kleine Modelle setzen gelegentlich Text vor oder hinter das Objekt.

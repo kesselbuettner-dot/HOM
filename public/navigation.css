@@ -137,6 +137,7 @@ main {padding:28px clamp(20px,3vw,42px) 48px}
 .status-dot {width:8px;height:8px;border-radius:50%;flex-shrink:0;background:#a9b7bb}
 .status-dot.ok {background:#2ba36b;box-shadow:0 0 0 3px #2ba36b22}
 .status-dot.warn {background:#d9902b;box-shadow:0 0 0 3px #d9902b26}
+.status-dot.bad {background:#b34647;box-shadow:0 0 0 3px #b3464726}
 .status-strip .notice {margin:8px 0 0}
 .stat-grid {grid-template-columns:2fr repeat(3,minmax(0,1fr))}
 .stat.stat-main .stat-value {font-size:clamp(28px,2.8vw,40px)}
