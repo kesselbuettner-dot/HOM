@@ -60,6 +60,7 @@ test('Inhaltsprüfung, Aufbewahrung, Schutzangaben und bestätigte KI-Schlagwör
   assert.equal(service.status().suggestions[0].occurrences,4);
   assert.equal(policy.categories.advertising.keywords.length,0);
   fail=true;service.save(policy);moved.length=0;
+  db.exec('DELETE FROM mail_rule_moves');
   await assert.rejects(service.sync(client,boxes,garlic),{code:'garlic_timeout'});
   assert.match(service.status().lastError,/Zeitlimit/);
   assert.deepEqual(moved,[]);

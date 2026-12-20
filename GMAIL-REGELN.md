@@ -6,6 +6,12 @@ Stand: 19.12.2026
 
 Ist „Posteingang aufräumen“ aktiv, legt HOM Versand- und Zustellmeldungen von Amazon, DHL, DPD, Hermes, UPS, FedEx, GLS und Deutscher Post bei jedem Lauf als gelesen unter `HOM-Paketstatus` ab, auch bei aktiven Mailregeln und auch bereits gelesene. Im Posteingang bleiben abholbereite Pakete, Verspätungen, Zustellprobleme, Retouren, Rechnungen, Antworten, Mails mit Anhang sowie markierte und wichtige Mails. Scheitert die Ablage, meldet HOM das und wendet die Mailregeln trotzdem an.
 
+## Bekannte Absender ohne KI
+
+HOM merkt sich je Absender, wie die KI seine Mails eingeordnet hat, Absender und Betreff nur als Prüfsumme. Nach drei übereinstimmenden Urteilen ohne ein einziges „Behalten“ ordnet HOM weitere Rundmails dieses Absenders selbst ein. Verschickt ein Absender Gemischtes, genügen zwei Urteile zum gleichen Betreff ohne Nummern. Als Starthilfe lernt HOM einmalig aus den Mails, die es nach einem KI-Urteil schon in den Papierkorb gelegt hat, hier sind zwei Urteile mehr nötig.
+
+An die KI gehen weiterhin: neue Absender, Mails ohne Merkmal einer Rundmail, Betreffe, die nach Bestellung, Vertrag, Konto, Termin oder Zahlung klingen, und zur Kontrolle jede zehnte Mail. Urteilt die KI einmal „Behalten“, gilt der Absender nicht mehr als eindeutig. Rechnungen, Verträge, Antworten und Mails mit Anhang bleiben wie bisher schon vorher geschützt. Geänderte Erkennungshilfen löschen das Gelernte. Eine verschobene Mail, die ungelesen wieder im Posteingang liegt oder die die Vollprüfung dort findet, gilt als zurückgeholt und bleibt.
+
 ## Mailregeln
 
 Die Prüfung bearbeitet pro Stapel bis zu 500 Nachrichten und bis zu 32 KI-Kandidaten. Bis zu vier geeignete Mails werden in einer KI-Anfrage geprüft; das gemeinsame Textbudget beträgt 16.000 Zeichen, je Mail höchstens 12.000. Jede Antwort muss eine eindeutige ID und einen Beleg aus genau dieser Mail enthalten. Unvollständige Zuordnungen brechen den Stapel ab, ohne daraus Mails zu verschieben. Rechnungen, persönliche Antworten, wichtige Markierungen, Anhänge sowie die eingestellten Code- und Paketnummer-Ausnahmen bleiben geschützt.
