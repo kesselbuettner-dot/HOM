@@ -397,6 +397,7 @@ test('HOM-Dokumentenworkflow über HTTP mit Paperless und Garlic',async t=>{
   assert.equal(status.status,200);
   assert.equal(status.data.paperless.approved,true);
   assert.equal(status.data.garlic.model,'test-model-id');
+  assert.ok(Object.hasOwn(status.data.garlic,'outage'));
   assert.equal(typeof status.data.docs.counts.queued,'number');
   assert.doesNotMatch(JSON.stringify(status.data),/test-paperless|test-garlic/);
   assert.equal(result.counts.payments,2);
